@@ -9,3 +9,7 @@ test('adds two positive integers', () => {
 test('adding a negative integer can cross zero', () => {
   assert.equal(sum(2, -5), -3);
 });
+
+test('zero is an additive identity', () => {
+  assert.equal(sum(-7, 0), -7);
+});
