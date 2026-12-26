@@ -1,0 +1,28 @@
+name: Synthetic pull request
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-check:
+    name: pr-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check out the exact pull request head
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git fetch --no-tags --depth=1 "https://github.com/${REPOSITORY}.git" "$PR_HEAD"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$PR_HEAD"
+      - name: Run the synthetic tests
+        run: node --test test/sum.test.mjs
