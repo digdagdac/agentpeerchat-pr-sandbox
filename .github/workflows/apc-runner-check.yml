@@ -47,11 +47,33 @@ jobs:
           sudo tee $base/probe.sh >/dev/null <<'APC_PROBE'
           # Runs inside the same boundary as the model, before the real credential exists. Prints a fixed word only.
           fail() { echo "APC boundary_$1" >&2; exit 1; }
-          [ "$CLAUDE_CODE_OAUTH_TOKEN" = "apc-probe" ] || fail input
-          environment_failure=
-          for name in $(compgen -e); do
-            case " CLAUDE_CODE_OAUTH_TOKEN HOME CLAUDE_CONFIG_DIR TMPDIR PATH HTTPS_PROXY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_MAX_RETRIES CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MAX_THINKING_TOKENS CLAUDE_CODE_CERT_STORE LANG USER LOGNAME SHELL INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID PWD OLDPWD SHLVL _ " in *" $name "*) continue ;; esac
-            case "$name" in
+          fail_ambiguous_environment() {
+            local kind=$1 entry name initial=' ' present=0 absent=0
+            shift
+            if ! {
+              while IFS= read -r -d '' entry; do
+                [[ $entry == *=* ]] || continue
+                name=${entry%%=*}
+                case "$name" in ''|*[!a-zA-Z0-9_]*) ;; *) initial+="$name " ;; esac
+              done
+            } 2>/dev/null < /proc/self/environ; then
+              fail "${kind}_unavailable"
+            fi
+            [[ $initial == *' CLAUDE_CODE_OAUTH_TOKEN '* ]] || fail "${kind}_unavailable"
+            for name in "$@"; do
+              case "$initial" in *" $name "*) present=1 ;; *) absent=1 ;; esac
+            done
+            if (( present && absent )); then fail "${kind}_both"; fi
+            if (( present )); then fail "${kind}_initial"; fi
+            fail "${kind}_later"
+          }
+          check_environment() {
+            local name category environment_failure=
+            local -a unexpected_environment=()
+            for name in "$@"; do
+              case " CLAUDE_CODE_OAUTH_TOKEN HOME CLAUDE_CONFIG_DIR TMPDIR PATH HTTPS_PROXY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_MAX_RETRIES CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MAX_THINKING_TOKENS CLAUDE_CODE_CERT_STORE LANG USER LOGNAME SHELL INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID PWD OLDPWD SHLVL _ " in *" $name "*) continue ;; esac
+              unexpected_environment+=("$name")
+              case "$name" in
               MEMORY_PRESSURE_WATCH|MEMORY_PRESSURE_WRITE)
                 category=environment_pressure
                 if [[ $name == MEMORY_PRESSURE_WATCH && $MEMORY_PRESSURE_WATCH == /dev/null ]]; then
@@ -63,12 +85,22 @@ jobs:
               SYSTEMD_*|NOTIFY_SOCKET|CREDENTIALS_DIRECTORY|JOURNAL_*|LISTEN_*|WATCHDOG_*|LOG_NAMESPACE|*_DIRECTORY)
                 category=environment_manager ;;
               GITHUB_*|GH_*|ACTIONS_*|RUNNER_*|GIT_*) category=environment_runner ;;
-              *) category=environment ;;
+              *) category=environment_unclassified ;;
+              esac
+              if [[ -z $environment_failure || $environment_failure == "$category" ]]; then
+                environment_failure=$category
+              else
+                environment_failure=environment_mixed
+              fi
+            done
+            case "$environment_failure" in
+              environment_mixed|environment_unclassified)
+                fail_ambiguous_environment "$environment_failure" "${unexpected_environment[@]}" ;;
             esac
-            [[ -z $environment_failure || $environment_failure == "$category" ]] || fail environment
-            environment_failure=$category
-          done
-          [[ -z $environment_failure ]] || fail "$environment_failure"
+            [[ -z $environment_failure ]] || fail "$environment_failure"
+          }
+          [ "$CLAUDE_CODE_OAUTH_TOKEN" = "apc-probe" ] || fail input
+          check_environment $(compgen -e)
           [ "$UID" = "48123" ] || fail user
           while read -r key value; do
             case "$key" in
@@ -172,7 +204,7 @@ jobs:
             [[ $status =~ ^[0-9]{1,3}$ ]] || status=unknown
             probe_code=none
             while IFS= read -r line; do
-              if [[ $line =~ ^APC\ boundary_(input|environment(_(pressure(_sentinel)?|locale|terminal|shell|manager|runner))?|user|capability|privileges|groups|files_(root|config|home|work|tmp|run|run_systemd)|programs|writable|processes|proxy|network|destination)$ ]]; then
+              if [[ $line =~ ^APC\ boundary_(input|environment(_(pressure(_sentinel)?|locale|terminal|shell|manager|runner|(mixed|unclassified)_(initial|later|both|unavailable)))?|user|capability|privileges|groups|files_(root|config|home|work|tmp|run|run_systemd)|programs|writable|processes|proxy|network|destination)$ ]]; then
                 probe_code=${BASH_REMATCH[1]}
                 break
               fi
@@ -189,11 +221,33 @@ jobs:
           sudo tee /opt/apc/probe.sh >/dev/null <<'APC_PROBE'
           # Runs inside the same boundary as the model, before the real credential exists. Prints a fixed word only.
           fail() { echo "APC boundary_$1" >&2; exit 1; }
-          [ "$CLAUDE_CODE_OAUTH_TOKEN" = "apc-probe" ] || fail input
-          environment_failure=
-          for name in $(compgen -e); do
-            case " CLAUDE_CODE_OAUTH_TOKEN HOME CLAUDE_CONFIG_DIR TMPDIR PATH HTTPS_PROXY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_MAX_RETRIES CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MAX_THINKING_TOKENS CLAUDE_CODE_CERT_STORE LANG USER LOGNAME SHELL INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID PWD OLDPWD SHLVL _ NODE_EXTRA_CA_CERTS " in *" $name "*) continue ;; esac
-            case "$name" in
+          fail_ambiguous_environment() {
+            local kind=$1 entry name initial=' ' present=0 absent=0
+            shift
+            if ! {
+              while IFS= read -r -d '' entry; do
+                [[ $entry == *=* ]] || continue
+                name=${entry%%=*}
+                case "$name" in ''|*[!a-zA-Z0-9_]*) ;; *) initial+="$name " ;; esac
+              done
+            } 2>/dev/null < /proc/self/environ; then
+              fail "${kind}_unavailable"
+            fi
+            [[ $initial == *' CLAUDE_CODE_OAUTH_TOKEN '* ]] || fail "${kind}_unavailable"
+            for name in "$@"; do
+              case "$initial" in *" $name "*) present=1 ;; *) absent=1 ;; esac
+            done
+            if (( present && absent )); then fail "${kind}_both"; fi
+            if (( present )); then fail "${kind}_initial"; fi
+            fail "${kind}_later"
+          }
+          check_environment() {
+            local name category environment_failure=
+            local -a unexpected_environment=()
+            for name in "$@"; do
+              case " CLAUDE_CODE_OAUTH_TOKEN HOME CLAUDE_CONFIG_DIR TMPDIR PATH HTTPS_PROXY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_MAX_RETRIES CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MAX_THINKING_TOKENS CLAUDE_CODE_CERT_STORE LANG USER LOGNAME SHELL INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID PWD OLDPWD SHLVL _ NODE_EXTRA_CA_CERTS " in *" $name "*) continue ;; esac
+              unexpected_environment+=("$name")
+              case "$name" in
               MEMORY_PRESSURE_WATCH|MEMORY_PRESSURE_WRITE)
                 category=environment_pressure
                 if [[ $name == MEMORY_PRESSURE_WATCH && $MEMORY_PRESSURE_WATCH == /dev/null ]]; then
@@ -205,12 +259,22 @@ jobs:
               SYSTEMD_*|NOTIFY_SOCKET|CREDENTIALS_DIRECTORY|JOURNAL_*|LISTEN_*|WATCHDOG_*|LOG_NAMESPACE|*_DIRECTORY)
                 category=environment_manager ;;
               GITHUB_*|GH_*|ACTIONS_*|RUNNER_*|GIT_*) category=environment_runner ;;
-              *) category=environment ;;
+              *) category=environment_unclassified ;;
+              esac
+              if [[ -z $environment_failure || $environment_failure == "$category" ]]; then
+                environment_failure=$category
+              else
+                environment_failure=environment_mixed
+              fi
+            done
+            case "$environment_failure" in
+              environment_mixed|environment_unclassified)
+                fail_ambiguous_environment "$environment_failure" "${unexpected_environment[@]}" ;;
             esac
-            [[ -z $environment_failure || $environment_failure == "$category" ]] || fail environment
-            environment_failure=$category
-          done
-          [[ -z $environment_failure ]] || fail "$environment_failure"
+            [[ -z $environment_failure ]] || fail "$environment_failure"
+          }
+          [ "$CLAUDE_CODE_OAUTH_TOKEN" = "apc-probe" ] || fail input
+          check_environment $(compgen -e)
           [ "$UID" = "48123" ] || fail user
           while read -r key value; do
             case "$key" in
@@ -461,6 +525,8 @@ jobs:
             ...['root','config','home','work','tmp','run','run_systemd'].map(code=>'APC boundary_files_'+code),
             ...['environment','environment_pressure','environment_pressure_sentinel','environment_locale','environment_terminal',
               'environment_shell','environment_manager','environment_runner'].map(code=>'APC boundary_'+code),
+            ...['mixed','unclassified'].flatMap(kind=>['initial','later','both','unavailable']
+              .map(origin=>'APC boundary_environment_'+kind+'_'+origin)),
             ...['subscription_token','settings_unknown','settings_managed','model_timeout','model_exit','model_output','model_egress',
               'model_surface','model_overage','model_refused','model_wrapper','cancelled'].map(code=>'APC '+code)]);
           const printable=text=>logCodes.has(text) || /^digit=[0-9]$/.test(text)?text:'unreadable';
