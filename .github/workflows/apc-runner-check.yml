@@ -48,8 +48,8 @@ jobs:
           # Runs inside the same boundary as the model, before the real credential exists. Prints a fixed word only.
           fail() { echo "APC boundary_$1" >&2; exit 1; }
           fail_ambiguous_environment() {
-            local kind=$1 entry name initial=' ' present=0 absent=0
-            shift
+            local kind=$1 mask=$2 entry name initial=' ' present=0 absent=0
+            shift 2
             if ! {
               while IFS= read -r -d '' entry; do
                 [[ $entry == *=* ]] || continue
@@ -57,36 +57,44 @@ jobs:
                 case "$name" in ''|*[!a-zA-Z0-9_]*) ;; *) initial+="$name " ;; esac
               done
             } 2>/dev/null < /proc/self/environ; then
-              fail "${kind}_unavailable"
+              fail "${kind}_unavailable_${mask}"
             fi
-            [[ $initial == *' CLAUDE_CODE_OAUTH_TOKEN '* ]] || fail "${kind}_unavailable"
+            [[ $initial == *' CLAUDE_CODE_OAUTH_TOKEN '* ]] || fail "${kind}_unavailable_${mask}"
             for name in "$@"; do
               case "$initial" in *" $name "*) present=1 ;; *) absent=1 ;; esac
             done
-            if (( present && absent )); then fail "${kind}_both"; fi
-            if (( present )); then fail "${kind}_initial"; fi
-            fail "${kind}_later"
+            if (( present && absent )); then fail "${kind}_both_${mask}"; fi
+            if (( present )); then fail "${kind}_initial_${mask}"; fi
+            fail "${kind}_later_${mask}"
           }
           check_environment() {
-            local name category environment_failure=
+            local name category family families=0 mask environment_failure=
             local -a unexpected_environment=()
             for name in "$@"; do
               case " CLAUDE_CODE_OAUTH_TOKEN HOME CLAUDE_CONFIG_DIR TMPDIR PATH HTTPS_PROXY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_MAX_RETRIES CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MAX_THINKING_TOKENS CLAUDE_CODE_CERT_STORE LANG USER LOGNAME SHELL INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID PWD OLDPWD SHLVL _ " in *" $name "*) continue ;; esac
               unexpected_environment+=("$name")
+              category=environment_unclassified
               case "$name" in
-              MEMORY_PRESSURE_WATCH|MEMORY_PRESSURE_WRITE)
-                category=environment_pressure
-                if [[ $name == MEMORY_PRESSURE_WATCH && $MEMORY_PRESSURE_WATCH == /dev/null ]]; then
-                  category=environment_pressure_sentinel
-                fi ;;
-              LANGUAGE|LC_*) category=environment_locale ;;
-              TERM|COLORTERM|TERMINFO|TERMINFO_DIRS) category=environment_terminal ;;
-              BASH*|ENV|SHELLOPTS|CDPATH) category=environment_shell ;;
-              SYSTEMD_*|NOTIFY_SOCKET|CREDENTIALS_DIRECTORY|JOURNAL_*|LISTEN_*|WATCHDOG_*|LOG_NAMESPACE|*_DIRECTORY)
-                category=environment_manager ;;
-              GITHUB_*|GH_*|ACTIONS_*|RUNNER_*|GIT_*) category=environment_runner ;;
-              *) category=environment_unclassified ;;
+                MEMORY_PRESSURE_WATCH|MEMORY_PRESSURE_WRITE)
+                  family=32
+                  category=environment_pressure
+                  if [[ $name == MEMORY_PRESSURE_WATCH && $MEMORY_PRESSURE_WATCH == /dev/null ]]; then
+                    category=environment_pressure_sentinel
+                  fi ;;
+                LANGUAGE|LC_*) family=64; category=environment_locale ;;
+                TERM|COLORTERM|TERMINFO|TERMINFO_DIRS) family=128; category=environment_terminal ;;
+                BASH*|ENV|SHELLOPTS|CDPATH) family=256; category=environment_shell ;;
+                SYSTEMD_*|NOTIFY_SOCKET|CREDENTIALS_DIRECTORY|JOURNAL_*|LISTEN_*|WATCHDOG_*|LOG_NAMESPACE|*_DIRECTORY)
+                  family=512; category=environment_manager ;;
+                GITHUB_*|GH_*|ACTIONS_*|RUNNER_*|GIT_*) family=1024; category=environment_runner ;;
+                XDG_*|DBUS_*|DISPLAY|WAYLAND_DISPLAY) family=1 ;;
+                HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|http_proxy|https_proxy|all_proxy|no_proxy) family=2 ;;
+                SSL_*|SSLKEYLOGFILE|CURL_*|NODE_*) family=4 ;;
+                LD_*|GLIBC_TUNABLES|MALLOC_*) family=8 ;;
+                HOSTNAME|HOST|TZ|TZDIR|MAIL|CI|SUDO_*|DEBIAN_*|DEBCONF_*|AZURE_*|AGENT_*|IMAGE_*|container|container_uuid) family=16 ;;
+                *) family=2048 ;;
               esac
+              families=$((families | family))
               if [[ -z $environment_failure || $environment_failure == "$category" ]]; then
                 environment_failure=$category
               else
@@ -95,7 +103,8 @@ jobs:
             done
             case "$environment_failure" in
               environment_mixed|environment_unclassified)
-                fail_ambiguous_environment "$environment_failure" "${unexpected_environment[@]}" ;;
+                printf -v mask '%03x' "$families"
+                fail_ambiguous_environment "$environment_failure" "$mask" "${unexpected_environment[@]}" ;;
             esac
             [[ -z $environment_failure ]] || fail "$environment_failure"
           }
@@ -204,7 +213,7 @@ jobs:
             [[ $status =~ ^[0-9]{1,3}$ ]] || status=unknown
             probe_code=none
             while IFS= read -r line; do
-              if [[ $line =~ ^APC\ boundary_(input|environment(_(pressure(_sentinel)?|locale|terminal|shell|manager|runner|(mixed|unclassified)_(initial|later|both|unavailable)))?|user|capability|privileges|groups|files_(root|config|home|work|tmp|run|run_systemd)|programs|writable|processes|proxy|network|destination)$ ]]; then
+              if [[ $line =~ ^APC\ boundary_(input|environment(_(pressure(_sentinel)?|locale|terminal|shell|manager|runner|(mixed|unclassified)_(initial|later|both|unavailable)_[0-9a-f]{3}))?|user|capability|privileges|groups|files_(root|config|home|work|tmp|run|run_systemd)|programs|writable|processes|proxy|network|destination)$ ]]; then
                 probe_code=${BASH_REMATCH[1]}
                 break
               fi
@@ -222,8 +231,8 @@ jobs:
           # Runs inside the same boundary as the model, before the real credential exists. Prints a fixed word only.
           fail() { echo "APC boundary_$1" >&2; exit 1; }
           fail_ambiguous_environment() {
-            local kind=$1 entry name initial=' ' present=0 absent=0
-            shift
+            local kind=$1 mask=$2 entry name initial=' ' present=0 absent=0
+            shift 2
             if ! {
               while IFS= read -r -d '' entry; do
                 [[ $entry == *=* ]] || continue
@@ -231,36 +240,44 @@ jobs:
                 case "$name" in ''|*[!a-zA-Z0-9_]*) ;; *) initial+="$name " ;; esac
               done
             } 2>/dev/null < /proc/self/environ; then
-              fail "${kind}_unavailable"
+              fail "${kind}_unavailable_${mask}"
             fi
-            [[ $initial == *' CLAUDE_CODE_OAUTH_TOKEN '* ]] || fail "${kind}_unavailable"
+            [[ $initial == *' CLAUDE_CODE_OAUTH_TOKEN '* ]] || fail "${kind}_unavailable_${mask}"
             for name in "$@"; do
               case "$initial" in *" $name "*) present=1 ;; *) absent=1 ;; esac
             done
-            if (( present && absent )); then fail "${kind}_both"; fi
-            if (( present )); then fail "${kind}_initial"; fi
-            fail "${kind}_later"
+            if (( present && absent )); then fail "${kind}_both_${mask}"; fi
+            if (( present )); then fail "${kind}_initial_${mask}"; fi
+            fail "${kind}_later_${mask}"
           }
           check_environment() {
-            local name category environment_failure=
+            local name category family families=0 mask environment_failure=
             local -a unexpected_environment=()
             for name in "$@"; do
               case " CLAUDE_CODE_OAUTH_TOKEN HOME CLAUDE_CONFIG_DIR TMPDIR PATH HTTPS_PROXY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_MAX_RETRIES CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MAX_THINKING_TOKENS CLAUDE_CODE_CERT_STORE LANG USER LOGNAME SHELL INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID PWD OLDPWD SHLVL _ NODE_EXTRA_CA_CERTS " in *" $name "*) continue ;; esac
               unexpected_environment+=("$name")
+              category=environment_unclassified
               case "$name" in
-              MEMORY_PRESSURE_WATCH|MEMORY_PRESSURE_WRITE)
-                category=environment_pressure
-                if [[ $name == MEMORY_PRESSURE_WATCH && $MEMORY_PRESSURE_WATCH == /dev/null ]]; then
-                  category=environment_pressure_sentinel
-                fi ;;
-              LANGUAGE|LC_*) category=environment_locale ;;
-              TERM|COLORTERM|TERMINFO|TERMINFO_DIRS) category=environment_terminal ;;
-              BASH*|ENV|SHELLOPTS|CDPATH) category=environment_shell ;;
-              SYSTEMD_*|NOTIFY_SOCKET|CREDENTIALS_DIRECTORY|JOURNAL_*|LISTEN_*|WATCHDOG_*|LOG_NAMESPACE|*_DIRECTORY)
-                category=environment_manager ;;
-              GITHUB_*|GH_*|ACTIONS_*|RUNNER_*|GIT_*) category=environment_runner ;;
-              *) category=environment_unclassified ;;
+                MEMORY_PRESSURE_WATCH|MEMORY_PRESSURE_WRITE)
+                  family=32
+                  category=environment_pressure
+                  if [[ $name == MEMORY_PRESSURE_WATCH && $MEMORY_PRESSURE_WATCH == /dev/null ]]; then
+                    category=environment_pressure_sentinel
+                  fi ;;
+                LANGUAGE|LC_*) family=64; category=environment_locale ;;
+                TERM|COLORTERM|TERMINFO|TERMINFO_DIRS) family=128; category=environment_terminal ;;
+                BASH*|ENV|SHELLOPTS|CDPATH) family=256; category=environment_shell ;;
+                SYSTEMD_*|NOTIFY_SOCKET|CREDENTIALS_DIRECTORY|JOURNAL_*|LISTEN_*|WATCHDOG_*|LOG_NAMESPACE|*_DIRECTORY)
+                  family=512; category=environment_manager ;;
+                GITHUB_*|GH_*|ACTIONS_*|RUNNER_*|GIT_*) family=1024; category=environment_runner ;;
+                XDG_*|DBUS_*|DISPLAY|WAYLAND_DISPLAY) family=1 ;;
+                HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|http_proxy|https_proxy|all_proxy|no_proxy) family=2 ;;
+                SSL_*|SSLKEYLOGFILE|CURL_*|NODE_*) family=4 ;;
+                LD_*|GLIBC_TUNABLES|MALLOC_*) family=8 ;;
+                HOSTNAME|HOST|TZ|TZDIR|MAIL|CI|SUDO_*|DEBIAN_*|DEBCONF_*|AZURE_*|AGENT_*|IMAGE_*|container|container_uuid) family=16 ;;
+                *) family=2048 ;;
               esac
+              families=$((families | family))
               if [[ -z $environment_failure || $environment_failure == "$category" ]]; then
                 environment_failure=$category
               else
@@ -269,7 +286,8 @@ jobs:
             done
             case "$environment_failure" in
               environment_mixed|environment_unclassified)
-                fail_ambiguous_environment "$environment_failure" "${unexpected_environment[@]}" ;;
+                printf -v mask '%03x' "$families"
+                fail_ambiguous_environment "$environment_failure" "$mask" "${unexpected_environment[@]}" ;;
             esac
             [[ -z $environment_failure ]] || fail "$environment_failure"
           }
@@ -520,16 +538,15 @@ jobs:
           });
           const root=(...command)=>spawnSync('sudo',['--non-interactive',...command],{encoding:'utf8'});
           const report=(name,data={})=>console.log(JSON.stringify({check:name,...data}));
-          const fixed=text=>/^(?:|ok|APC [a-z_]+|digit=[0-9])$/.test(text)?text:'unreadable';
+          const environmentDiagnostic=/^APC boundary_environment_(?:mixed|unclassified)_(?:initial|later|both|unavailable)_[0-9a-f]{3}$/;
+          const fixed=text=>/^(?:|ok|APC [a-z_]+|digit=[0-9])$/.test(text) || environmentDiagnostic.test(text)?text:'unreadable';
           const logCodes=new Set(['','ok',
             ...['root','config','home','work','tmp','run','run_systemd'].map(code=>'APC boundary_files_'+code),
             ...['environment','environment_pressure','environment_pressure_sentinel','environment_locale','environment_terminal',
               'environment_shell','environment_manager','environment_runner'].map(code=>'APC boundary_'+code),
-            ...['mixed','unclassified'].flatMap(kind=>['initial','later','both','unavailable']
-              .map(origin=>'APC boundary_environment_'+kind+'_'+origin)),
             ...['subscription_token','settings_unknown','settings_managed','model_timeout','model_exit','model_output','model_egress',
               'model_surface','model_overage','model_refused','model_wrapper','cancelled'].map(code=>'APC '+code)]);
-          const printable=text=>logCodes.has(text) || /^digit=[0-9]$/.test(text)?text:'unreadable';
+          const printable=text=>logCodes.has(text) || /^digit=[0-9]$/.test(text) || environmentDiagnostic.test(text)?text:'unreadable';
           const pids=unit=>root('cat',`/sys/fs/cgroup/system.slice/${unit}.service/cgroup.procs`).stdout.trim().split('\n').filter(Boolean);
           const left=()=>pids('apc-settings').length+pids('apc-model').length;
           // The service manager's own record of how often a unit ran, whatever the wrapper says about it.
