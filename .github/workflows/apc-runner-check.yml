@@ -81,14 +81,16 @@ jobs:
           for path in /*; do
             case "$path" in
               /bin|/claude|/dev|/etc|/home|/lib|/lib64|/probe.sh|/proc|/run|/sys|/tmp|/work|/ca.pem) ;;
-              *) fail files ;;
+              *) fail files_root ;;
             esac
           done
           for path in /bin/*; do case "$path" in /bin/sh|/bin/bash|/bin/timeout) ;; *) fail programs ;; esac; done
-          for path in /etc/*; do [ "$path" = /etc/passwd ] || fail files; done
-          for path in /home/apc/* /work/* /tmp/*; do fail files; done
-          for path in /run/*; do [ "$path" = /run/host ] || [ "$path" = /run/systemd ] || fail files; done
-          for path in /run/systemd/*; do case "$path" in /run/systemd/incoming|/run/systemd/propagate) ;; *) fail files ;; esac; done
+          for path in /etc/*; do [ "$path" = /etc/passwd ] || fail files_config; done
+          for path in /home/apc/*; do fail files_home; done
+          for path in /work/*; do fail files_work; done
+          for path in /tmp/*; do fail files_tmp; done
+          for path in /run/*; do [ "$path" = /run/host ] || [ "$path" = /run/systemd ] || fail files_run; done
+          for path in /run/systemd/*; do case "$path" in /run/systemd/incoming|/run/systemd/propagate) ;; *) fail files_run_systemd ;; esac; done
           ( : > /etc/probe ) 2>/dev/null && fail writable
           ( : > /claude ) 2>/dev/null && fail writable
           for path in /proc/[0-9]*; do [ -O "$path" ] || fail processes; done
@@ -170,7 +172,7 @@ jobs:
             [[ $status =~ ^[0-9]{1,3}$ ]] || status=unknown
             probe_code=none
             while IFS= read -r line; do
-              if [[ $line =~ ^APC\ boundary_(input|environment(_(pressure(_sentinel)?|locale|terminal|shell|manager|runner))?|user|capability|privileges|groups|files|programs|writable|processes|proxy|network|destination)$ ]]; then
+              if [[ $line =~ ^APC\ boundary_(input|environment(_(pressure(_sentinel)?|locale|terminal|shell|manager|runner))?|user|capability|privileges|groups|files_(root|config|home|work|tmp|run|run_systemd)|programs|writable|processes|proxy|network|destination)$ ]]; then
                 probe_code=${BASH_REMATCH[1]}
                 break
               fi
@@ -221,14 +223,16 @@ jobs:
           for path in /*; do
             case "$path" in
               /bin|/claude|/dev|/etc|/home|/lib|/lib64|/probe.sh|/proc|/run|/sys|/tmp|/work|/ca.pem) ;;
-              *) fail files ;;
+              *) fail files_root ;;
             esac
           done
           for path in /bin/*; do case "$path" in /bin/sh|/bin/bash|/bin/timeout) ;; *) fail programs ;; esac; done
-          for path in /etc/*; do [ "$path" = /etc/passwd ] || fail files; done
-          for path in /home/apc/* /work/* /tmp/*; do fail files; done
-          for path in /run/*; do [ "$path" = /run/host ] || [ "$path" = /run/systemd ] || fail files; done
-          for path in /run/systemd/*; do case "$path" in /run/systemd/incoming|/run/systemd/propagate) ;; *) fail files ;; esac; done
+          for path in /etc/*; do [ "$path" = /etc/passwd ] || fail files_config; done
+          for path in /home/apc/*; do fail files_home; done
+          for path in /work/*; do fail files_work; done
+          for path in /tmp/*; do fail files_tmp; done
+          for path in /run/*; do [ "$path" = /run/host ] || [ "$path" = /run/systemd ] || fail files_run; done
+          for path in /run/systemd/*; do case "$path" in /run/systemd/incoming|/run/systemd/propagate) ;; *) fail files_run_systemd ;; esac; done
           ( : > /etc/probe ) 2>/dev/null && fail writable
           ( : > /claude ) 2>/dev/null && fail writable
           for path in /proc/[0-9]*; do [ -O "$path" ] || fail processes; done
@@ -453,7 +457,8 @@ jobs:
           const root=(...command)=>spawnSync('sudo',['--non-interactive',...command],{encoding:'utf8'});
           const report=(name,data={})=>console.log(JSON.stringify({check:name,...data}));
           const fixed=text=>/^(?:|ok|APC [a-z_]+|digit=[0-9])$/.test(text)?text:'unreadable';
-          const logCodes=new Set(['','ok','APC boundary_files',
+          const logCodes=new Set(['','ok',
+            ...['root','config','home','work','tmp','run','run_systemd'].map(code=>'APC boundary_files_'+code),
             ...['environment','environment_pressure','environment_pressure_sentinel','environment_locale','environment_terminal',
               'environment_shell','environment_manager','environment_runner'].map(code=>'APC boundary_'+code),
             ...['subscription_token','settings_unknown','settings_managed','model_timeout','model_exit','model_output','model_egress',
@@ -515,7 +520,7 @@ jobs:
             child.on('close',status=>done({result:fixed(text.trim()),status:status??-1}));
             child.stdin.end('apc-probe\n');
           });
-          for(const [name,expected] of [['clean','ok'],['credential','APC boundary_environment_runner'],['file','APC boundary_files']]){
+          for(const [name,expected] of [['clean','ok'],['credential','APC boundary_environment_runner'],['file','APC boundary_files_work']]){
             stage='probe '+name;
             const {result,status}=await probe(name);
             report('probe',{name,result:printable(result),status,outside:m.seen.outside.length});
