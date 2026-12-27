@@ -11,6 +11,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          identity_failure() {
+            printf 'APC check_identity_%s status=%s\n' "$1" "$2" >&2
+            exit 1
+          }
+          for database in passwd group; do
+            for key in apc 48123; do
+              if getent "$database" "$key" >/dev/null 2>&1; then
+                identity_failure collision 0
+              else
+                status=$?
+                [[ $status == 2 ]] || identity_failure lookup "$status"
+              fi
+            done
+          done
+          sudo groupadd --system --gid 48123 apc >/dev/null 2>&1 || identity_failure group "$?"
+          sudo useradd --system --uid 48123 --gid 48123 --home-dir /nonexistent --no-create-home \
+            --shell /usr/sbin/nologin --no-user-group --no-log-init apc >/dev/null 2>&1 || identity_failure user "$?"
+          host_uid=$(id -u apc 2>/dev/null) || identity_failure verify "$?"
+          host_groups=$(id -G apc 2>/dev/null) || identity_failure verify "$?"
+          [[ $host_uid == 48123 && $host_groups == 48123 ]] || identity_failure verify 0
+
           base=/opt/apc
           root=$base/root
           sudo install -d -m 755 $base $root $root/{bin,etc,lib,lib64,home,home/apc,work,tmp,proc,sys,dev,run} $root/lib/x86_64-linux-gnu
