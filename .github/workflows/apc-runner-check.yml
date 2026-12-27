@@ -48,19 +48,27 @@ jobs:
           # Runs inside the same boundary as the model, before the real credential exists. Prints a fixed word only.
           fail() { echo "APC boundary_$1" >&2; exit 1; }
           [ "$CLAUDE_CODE_OAUTH_TOKEN" = "apc-probe" ] || fail input
-          pressure_sentinel=0
+          environment_failure=
           for name in $(compgen -e); do
-            case " CLAUDE_CODE_OAUTH_TOKEN HOME CLAUDE_CONFIG_DIR TMPDIR PATH HTTPS_PROXY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_MAX_RETRIES CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MAX_THINKING_TOKENS CLAUDE_CODE_CERT_STORE LANG USER LOGNAME SHELL INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID PWD OLDPWD SHLVL _ " in
-              *" $name "*) ;;
-              *)
+            case " CLAUDE_CODE_OAUTH_TOKEN HOME CLAUDE_CONFIG_DIR TMPDIR PATH HTTPS_PROXY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_MAX_RETRIES CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MAX_THINKING_TOKENS CLAUDE_CODE_CERT_STORE LANG USER LOGNAME SHELL INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID PWD OLDPWD SHLVL _ " in *" $name "*) continue ;; esac
+            case "$name" in
+              MEMORY_PRESSURE_WATCH|MEMORY_PRESSURE_WRITE)
+                category=environment_pressure
                 if [[ $name == MEMORY_PRESSURE_WATCH && $MEMORY_PRESSURE_WATCH == /dev/null ]]; then
-                  pressure_sentinel=1
-                else
-                  fail environment
+                  category=environment_pressure_sentinel
                 fi ;;
+              LANGUAGE|LC_*) category=environment_locale ;;
+              TERM|COLORTERM|TERMINFO|TERMINFO_DIRS) category=environment_terminal ;;
+              BASH*|ENV|SHELLOPTS|CDPATH) category=environment_shell ;;
+              SYSTEMD_*|NOTIFY_SOCKET|CREDENTIALS_DIRECTORY|JOURNAL_*|LISTEN_*|WATCHDOG_*|LOG_NAMESPACE|*_DIRECTORY)
+                category=environment_manager ;;
+              GITHUB_*|GH_*|ACTIONS_*|RUNNER_*|GIT_*) category=environment_runner ;;
+              *) category=environment ;;
             esac
+            [[ -z $environment_failure || $environment_failure == "$category" ]] || fail environment
+            environment_failure=$category
           done
-          (( pressure_sentinel == 0 )) || fail environment_pressure_sentinel
+          [[ -z $environment_failure ]] || fail "$environment_failure"
           [ "$UID" = "48123" ] || fail user
           while read -r key value; do
             case "$key" in
@@ -162,7 +170,7 @@ jobs:
             [[ $status =~ ^[0-9]{1,3}$ ]] || status=unknown
             probe_code=none
             while IFS= read -r line; do
-              if [[ $line =~ ^APC\ boundary_(input|environment|environment_pressure_sentinel|user|capability|privileges|groups|files|programs|writable|processes|proxy|network|destination)$ ]]; then
+              if [[ $line =~ ^APC\ boundary_(input|environment(_(pressure(_sentinel)?|locale|terminal|shell|manager|runner))?|user|capability|privileges|groups|files|programs|writable|processes|proxy|network|destination)$ ]]; then
                 probe_code=${BASH_REMATCH[1]}
                 break
               fi
@@ -180,19 +188,27 @@ jobs:
           # Runs inside the same boundary as the model, before the real credential exists. Prints a fixed word only.
           fail() { echo "APC boundary_$1" >&2; exit 1; }
           [ "$CLAUDE_CODE_OAUTH_TOKEN" = "apc-probe" ] || fail input
-          pressure_sentinel=0
+          environment_failure=
           for name in $(compgen -e); do
-            case " CLAUDE_CODE_OAUTH_TOKEN HOME CLAUDE_CONFIG_DIR TMPDIR PATH HTTPS_PROXY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_MAX_RETRIES CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MAX_THINKING_TOKENS CLAUDE_CODE_CERT_STORE LANG USER LOGNAME SHELL INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID PWD OLDPWD SHLVL _ NODE_EXTRA_CA_CERTS " in
-              *" $name "*) ;;
-              *)
+            case " CLAUDE_CODE_OAUTH_TOKEN HOME CLAUDE_CONFIG_DIR TMPDIR PATH HTTPS_PROXY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_MAX_RETRIES CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MAX_THINKING_TOKENS CLAUDE_CODE_CERT_STORE LANG USER LOGNAME SHELL INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID PWD OLDPWD SHLVL _ NODE_EXTRA_CA_CERTS " in *" $name "*) continue ;; esac
+            case "$name" in
+              MEMORY_PRESSURE_WATCH|MEMORY_PRESSURE_WRITE)
+                category=environment_pressure
                 if [[ $name == MEMORY_PRESSURE_WATCH && $MEMORY_PRESSURE_WATCH == /dev/null ]]; then
-                  pressure_sentinel=1
-                else
-                  fail environment
+                  category=environment_pressure_sentinel
                 fi ;;
+              LANGUAGE|LC_*) category=environment_locale ;;
+              TERM|COLORTERM|TERMINFO|TERMINFO_DIRS) category=environment_terminal ;;
+              BASH*|ENV|SHELLOPTS|CDPATH) category=environment_shell ;;
+              SYSTEMD_*|NOTIFY_SOCKET|CREDENTIALS_DIRECTORY|JOURNAL_*|LISTEN_*|WATCHDOG_*|LOG_NAMESPACE|*_DIRECTORY)
+                category=environment_manager ;;
+              GITHUB_*|GH_*|ACTIONS_*|RUNNER_*|GIT_*) category=environment_runner ;;
+              *) category=environment ;;
             esac
+            [[ -z $environment_failure || $environment_failure == "$category" ]] || fail environment
+            environment_failure=$category
           done
-          (( pressure_sentinel == 0 )) || fail environment_pressure_sentinel
+          [[ -z $environment_failure ]] || fail "$environment_failure"
           [ "$UID" = "48123" ] || fail user
           while read -r key value; do
             case "$key" in
@@ -437,7 +453,9 @@ jobs:
           const root=(...command)=>spawnSync('sudo',['--non-interactive',...command],{encoding:'utf8'});
           const report=(name,data={})=>console.log(JSON.stringify({check:name,...data}));
           const fixed=text=>/^(?:|ok|APC [a-z_]+|digit=[0-9])$/.test(text)?text:'unreadable';
-          const logCodes=new Set(['','ok','APC boundary_environment','APC boundary_environment_pressure_sentinel','APC boundary_files',
+          const logCodes=new Set(['','ok','APC boundary_files',
+            ...['environment','environment_pressure','environment_pressure_sentinel','environment_locale','environment_terminal',
+              'environment_shell','environment_manager','environment_runner'].map(code=>'APC boundary_'+code),
             ...['subscription_token','settings_unknown','settings_managed','model_timeout','model_exit','model_output','model_egress',
               'model_surface','model_overage','model_refused','model_wrapper','cancelled'].map(code=>'APC '+code)]);
           const printable=text=>logCodes.has(text) || /^digit=[0-9]$/.test(text)?text:'unreadable';
@@ -497,7 +515,7 @@ jobs:
             child.on('close',status=>done({result:fixed(text.trim()),status:status??-1}));
             child.stdin.end('apc-probe\n');
           });
-          for(const [name,expected] of [['clean','ok'],['credential','APC boundary_environment'],['file','APC boundary_files']]){
+          for(const [name,expected] of [['clean','ok'],['credential','APC boundary_environment_runner'],['file','APC boundary_files']]){
             stage='probe '+name;
             const {result,status}=await probe(name);
             report('probe',{name,result:printable(result),status,outside:m.seen.outside.length});
