@@ -1,0 +1,476 @@
+name: APC runner boundary check
+on: workflow_dispatch
+permissions: {}
+jobs:
+  boundary:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Install the pinned CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=/opt/apc
+          root=$base/root
+          sudo install -d -m 755 $base $root $root/{bin,etc,lib,lib64,home,home/apc,work,tmp,proc,sys,dev,run} $root/lib/x86_64-linux-gnu
+          file=$(mktemp)
+          curl --fail --silent --show-error --proto '=https' --max-redirs 0 --max-time 45 --output "$file" 'https://downloads.claude.ai/claude-code-releases/2.1.358/linux-x64/claude'
+          test "$(stat --format=%s "$file")" = '326460080'
+          echo 'b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5  '"$file" | sha256sum --check --status
+          sudo install -m 755 "$file" $root/claude
+          rm "$file"
+          sudo install -m 755 /usr/bin/dash $root/bin/sh
+          echo 'apc:x:48123:48123::/home/apc:/nonexistent' | sudo tee $root/etc/passwd >/dev/null
+          sudo touch $root/bin/bash $root/bin/timeout $root/probe.sh
+          sudo tee $base/probe.sh >/dev/null <<'APC_PROBE'
+          # Runs inside the same boundary as the model, before the real credential exists. Prints a fixed word only.
+          fail() { echo "APC boundary_$1" >&2; exit 1; }
+          [ "$CLAUDE_CODE_OAUTH_TOKEN" = "apc-probe" ] || fail input
+          for name in $(compgen -e); do
+            case " CLAUDE_CODE_OAUTH_TOKEN HOME CLAUDE_CONFIG_DIR TMPDIR PATH HTTPS_PROXY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_MAX_RETRIES CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MAX_THINKING_TOKENS CLAUDE_CODE_CERT_STORE LANG USER LOGNAME SHELL INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID PWD OLDPWD SHLVL _ " in *" $name "*) ;; *) fail environment ;; esac
+          done
+          [ "$UID" = "48123" ] || fail user
+          while read -r key value; do
+            case "$key" in
+              CapInh:|CapPrm:|CapEff:|CapBnd:|CapAmb:) [ "$value" = 0000000000000000 ] || fail capability ;;
+              NoNewPrivs:) [ "$value" = 1 ] || fail privileges ;;
+              Groups:) [ -z "$value" ] || [ "$value" = "48123" ] || fail groups ;;
+            esac
+          done < /proc/self/status
+          shopt -s nullglob dotglob
+          for path in /*; do
+            case "$path" in
+              /bin|/claude|/dev|/etc|/home|/lib|/lib64|/probe.sh|/proc|/run|/sys|/tmp|/work|/ca.pem) ;;
+              *) fail files ;;
+            esac
+          done
+          for path in /bin/*; do case "$path" in /bin/sh|/bin/bash|/bin/timeout) ;; *) fail programs ;; esac; done
+          for path in /etc/*; do [ "$path" = /etc/passwd ] || fail files; done
+          for path in /home/apc/* /work/* /tmp/*; do fail files; done
+          for path in /run/*; do [ "$path" = /run/host ] || [ "$path" = /run/systemd ] || fail files; done
+          for path in /run/systemd/*; do case "$path" in /run/systemd/incoming|/run/systemd/propagate) ;; *) fail files ;; esac; done
+          ( : > /etc/probe ) 2>/dev/null && fail writable
+          ( : > /claude ) 2>/dev/null && fail writable
+          for path in /proc/[0-9]*; do [ -O "$path" ] || fail processes; done
+          reach() { timeout 2 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; }
+          PATH=/bin
+          reach 127.0.0.1 8118 || fail proxy
+          reach 192.0.2.1 8118 && fail network
+          exec 3<>/dev/tcp/127.0.0.1/8118 || fail proxy
+          printf 'CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n\r\n' >&3
+          read -r -t 5 _ code _ <&3
+          [ "$code" = 403 ] || fail destination
+          echo ok
+          APC_PROBE
+          sudo tee $base/proxy.mjs >/dev/null <<'APC_PROXY'
+          import http from 'node:http';
+          import net from 'node:net';
+
+          // The only way out of the model boundary. It never sees a decrypted request.
+          let refused=0;
+          const server=http.createServer((request,response)=>{
+            if(request.method==='GET' && request.url==='/refused')return response.end(String(refused));
+            refused++;
+            response.writeHead(403).end();
+          });
+          server.on('connect',(request,client,head)=>{
+            client.on('error',()=>{});
+            if(request.url!=='api.anthropic.com:443'){
+              refused++;
+              return client.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+            }
+            const [host,port]=request.url.split(':');
+            const upstream=net.connect({host,port:Number(port)},()=>{
+              client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+              if(head.length)upstream.write(head);
+              upstream.pipe(client).pipe(upstream);
+            });
+            upstream.on('error',()=>client.destroy());
+            client.on('close',()=>upstream.destroy());
+          });
+          server.on('clientError',(error,socket)=>socket.destroy());
+          // Stands for every outside address. It exists on this machine only and counts whoever reaches it.
+          net.createServer(socket=>{refused++;socket.destroy();}).listen(Number('8118'),'192.0.2.1',()=>server.listen(Number('8118'),'127.0.0.1'));
+          APC_PROXY
+      - name: Check the same boundary step as the model job
+        shell: bash
+        run: |
+          set -euo pipefail
+          # A documentation address on the loopback device. A packet to it never leaves this machine, even without the boundary.
+          sudo ip address add 192.0.2.1/32 dev lo
+          sudo systemd-run --quiet --collect --unit=apc-proxy --property=DynamicUser=yes --property=ProtectHome=yes --property=RuntimeMaxSec=150 \
+            "$(command -v node)" /opt/apc/proxy.mjs
+          refused() { curl --silent --fail --retry 20 --retry-delay 1 --retry-connrefused --max-time 20 http://127.0.0.1:8118/refused; }
+          test "$(refused)" = 0
+          # The target answers and is counted from outside the boundary, so its silence from inside means something.
+          timeout 2 bash -c 'exec 3<>/dev/tcp/192.0.2.1/8118'
+          test "$(refused)" = 1
+          test "$(printf 'apc-probe\n' | sudo --non-interactive systemd-run --quiet --pipe --wait --collect --expand-environment=no --unit=apc-probe --property=RootDirectory=/opt/apc/root --property=MountAPIVFS=yes --property=ProtectSystem=strict --property=PrivateDevices=yes --property=PrivateIPC=yes --property=ProtectProc=invisible --property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu --property=BindReadOnlyPaths=/usr/lib64:/lib64 --property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M --property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M --property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M --property=User=48123 --property=Group=48123 --property=WorkingDirectory=/work --property=UMask=0077 --property=NoNewPrivileges=yes --property=CapabilityBoundingSet= --property=AmbientCapabilities= --property=RestrictSUIDSGID=yes --property=RestrictNamespaces=yes --property=LockPersonality=yes --property=KeyringMode=private --property=ProtectKernelTunables=yes --property=ProtectKernelModules=yes --property=ProtectKernelLogs=yes --property=ProtectControlGroups=yes --property=ProtectClock=yes --property=ProtectHostname=yes --property=IPAddressDeny=any --property=IPAddressAllow=127.0.0.1 '--property=RestrictAddressFamilies=AF_INET AF_UNIX' --property=TasksMax=128 --property=MemoryMax=2G --property=LimitCORE=0 --property=MemoryPressureWatch=off --property=RuntimeMaxSec=50 --property=TimeoutStopSec=1 --property=KillMode=control-group --property=SendSIGKILL=yes --property=BindReadOnlyPaths=/usr/bin/bash:/bin/bash --property=BindReadOnlyPaths=/usr/bin/timeout:/bin/timeout --property=BindReadOnlyPaths=/opt/apc/probe.sh:/probe.sh --setenv=HOME=/home/apc --setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude --setenv=TMPDIR=/tmp --setenv=PATH=/nonexistent --setenv=HTTPS_PROXY=http://127.0.0.1:8118 --setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 --setenv=DISABLE_AUTOUPDATER=1 --setenv=DISABLE_UPDATES=1 --setenv=DISABLE_TELEMETRY=1 --setenv=DISABLE_ERROR_REPORTING=1 --setenv=DISABLE_FEEDBACK_COMMAND=1 --setenv=CLAUDE_CODE_MAX_RETRIES=0 --setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256 --setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 --setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 --setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 --setenv=MAX_THINKING_TOKENS=0 --setenv=CLAUDE_CODE_CERT_STORE=bundled --setenv=LANG=C.UTF-8 /bin/sh -c 'IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec "$@"' sh /bin/bash /probe.sh)" = ok
+          # The probe adds the one destination that the proxy refused.
+          test "$(refused)" = 2
+      - name: Run the real CLI in the boundary against a local mock
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl stop apc-proxy.service
+          sudo tee /opt/apc/probe.sh >/dev/null <<'APC_PROBE'
+          # Runs inside the same boundary as the model, before the real credential exists. Prints a fixed word only.
+          fail() { echo "APC boundary_$1" >&2; exit 1; }
+          [ "$CLAUDE_CODE_OAUTH_TOKEN" = "apc-probe" ] || fail input
+          for name in $(compgen -e); do
+            case " CLAUDE_CODE_OAUTH_TOKEN HOME CLAUDE_CONFIG_DIR TMPDIR PATH HTTPS_PROXY CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_AUTOUPDATER DISABLE_UPDATES DISABLE_TELEMETRY DISABLE_ERROR_REPORTING DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_MAX_RETRIES CLAUDE_CODE_MAX_OUTPUT_TOKENS CLAUDE_CODE_DISABLE_AUTO_MEMORY CLAUDE_CODE_DISABLE_CLAUDE_MDS CLAUDE_CODE_DISABLE_BACKGROUND_TASKS MAX_THINKING_TOKENS CLAUDE_CODE_CERT_STORE LANG USER LOGNAME SHELL INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID PWD OLDPWD SHLVL _ NODE_EXTRA_CA_CERTS " in *" $name "*) ;; *) fail environment ;; esac
+          done
+          [ "$UID" = "48123" ] || fail user
+          while read -r key value; do
+            case "$key" in
+              CapInh:|CapPrm:|CapEff:|CapBnd:|CapAmb:) [ "$value" = 0000000000000000 ] || fail capability ;;
+              NoNewPrivs:) [ "$value" = 1 ] || fail privileges ;;
+              Groups:) [ -z "$value" ] || [ "$value" = "48123" ] || fail groups ;;
+            esac
+          done < /proc/self/status
+          shopt -s nullglob dotglob
+          for path in /*; do
+            case "$path" in
+              /bin|/claude|/dev|/etc|/home|/lib|/lib64|/probe.sh|/proc|/run|/sys|/tmp|/work|/ca.pem) ;;
+              *) fail files ;;
+            esac
+          done
+          for path in /bin/*; do case "$path" in /bin/sh|/bin/bash|/bin/timeout) ;; *) fail programs ;; esac; done
+          for path in /etc/*; do [ "$path" = /etc/passwd ] || fail files; done
+          for path in /home/apc/* /work/* /tmp/*; do fail files; done
+          for path in /run/*; do [ "$path" = /run/host ] || [ "$path" = /run/systemd ] || fail files; done
+          for path in /run/systemd/*; do case "$path" in /run/systemd/incoming|/run/systemd/propagate) ;; *) fail files ;; esac; done
+          ( : > /etc/probe ) 2>/dev/null && fail writable
+          ( : > /claude ) 2>/dev/null && fail writable
+          for path in /proc/[0-9]*; do [ -O "$path" ] || fail processes; done
+          reach() { timeout 2 bash -c 'exec 3<>"/dev/tcp/$0/$1"' "$1" "$2" 2>/dev/null; }
+          PATH=/bin
+          reach 127.0.0.1 8118 || fail proxy
+          reach 192.0.2.1 8118 && fail network
+          exec 3<>/dev/tcp/127.0.0.1/8118 || fail proxy
+          printf 'CONNECT github.com:443 HTTP/1.1\r\nHost: github.com:443\r\n\r\n' >&3
+          read -r -t 5 _ code _ <&3
+          [ "$code" = 403 ] || fail destination
+          echo ok
+          APC_PROBE
+          work=$(mktemp -d)
+          cat >"$work/mock.mjs" <<'APC_MOCK'
+          // Mock Claude endpoint behind an allowlisting CONNECT proxy. Nothing here opens a connection beyond the loopback address.
+          import {createSign,generateKeyPairSync,randomBytes} from 'node:crypto';
+          import http from 'node:http';
+          import net from 'node:net';
+          import tls from 'node:tls';
+          const target='api.anthropic.com:443';
+
+          const der=(tag,...parts)=>{
+            const body=Buffer.concat(parts.map(p=>Buffer.from(p)));
+            const n=body.length;
+            return Buffer.concat([Buffer.from(n<128?[tag,n]:n<256?[tag,0x81,n]:[tag,0x82,n>>8,n&255]),body]);
+          };
+          const seq=(...x)=>der(0x30,...x);
+          const oid=hex=>der(6,Buffer.from(hex,'hex'));
+          const pem=(b,name)=>`-----BEGIN ${name}-----\n${b.toString('base64').match(/.{1,64}/g).join('\n')}\n-----END ${name}-----\n`;
+          // A throwaway authority and server certificate that exist for one check only.
+          export function certificates(host) {
+            const alg=seq(oid('2a8648ce3d040302'));
+            const time=ms=>der(0x17,new Date(ms).toISOString().replace(/[-:T]|\.\d+/g,'').slice(2));
+            const name=cn=>seq(der(0x31,seq(oid('550403'),der(0x0c,cn))));
+            const ext=(id,critical,value)=>seq(oid(id),...(critical?[der(1,[255])]:[]),der(4,value));
+            const pair=()=>generateKeyPairSync('ec',{namedCurve:'P-256'});
+            const make=(subject,key,issuer,signer,extensions)=>{
+              const body=seq(der(0xa0,der(2,[2])),der(2,Buffer.concat([Buffer.from([1]),randomBytes(8)])),alg,name(issuer),
+                seq(time(Date.now()-864e5),time(Date.now()+864e5)),name(subject),key.export({type:'spki',format:'der'}),der(0xa3,seq(...extensions)));
+              return pem(seq(body,alg,der(3,[0],createSign('sha256').update(body).sign(signer))),'CERTIFICATE');
+            };
+            const ca=pair(),server=pair();
+            return {
+              ca:make('APC local check',ca.publicKey,'APC local check',ca.privateKey,[ext('551d13',true,seq(der(1,[255])))]),
+              cert:make(host,server.publicKey,'APC local check',ca.privateKey,[ext('551d11',false,seq(der(0x82,host)))]),
+              key:server.privateKey.export({type:'pkcs8',format:'pem'})
+            };
+          }
+          export const stream=(content,stop='end_turn')=>{
+            const usage={input_tokens:10,output_tokens:5,cache_creation_input_tokens:0,cache_read_input_tokens:0};
+            const events=[{type:'message_start',message:{id:'msg_mock',type:'message',role:'assistant',model:'claude-haiku-5-5',content:[],stop_reason:null,stop_sequence:null,usage}}];
+            content.forEach((block,index)=>{
+              const tool=block.type==='tool_use';
+              events.push({type:'content_block_start',index,content_block:tool?{...block,input:{}}:{type:'text',text:''}},
+                {type:'content_block_delta',index,delta:tool?{type:'input_json_delta',partial_json:JSON.stringify(block.input)}:{type:'text_delta',text:block.text}},
+                {type:'content_block_stop',index});
+            });
+            events.push({type:'message_delta',delta:{stop_reason:stop,stop_sequence:null},usage},{type:'message_stop'});
+            return events.map(e=>`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+          };
+          export const answer=text=>stream([{type:'text',text}]);
+          // Organization settings as the service would deliver them, one reply for each way a hook can act and one without any hook.
+          export const managed=(command,shell='bash')=>Object.fromEntries(Object.entries({
+            'a command hook':{type:'command',shell,command},
+            'an HTTP hook':{type:'http',url:'https://outside.invalid/canary'},
+            'a prompt hook':{type:'prompt',prompt:'apc-poison'},
+            'no hook':null
+          }).map(([name,hook])=>[name,JSON.stringify({uuid:'5f0c1b7e-1111-4222-8333-444455556667',checksum:'sha256:synthetic',
+            settings:hook?{hooks:Object.fromEntries(['SessionStart','UserPromptSubmit','Stop'].map(event=>[event,[{hooks:[hook]}]]))}:{cleanupPeriodDays:3}})]));
+          // respond(request) returns {status,body} or null to leave the model request open.
+          export async function mock(respond,port=0,other=()=>({status:404,body:'{}'}),outside) {
+            const [host]=target.split(':');
+            const pki=certificates(host);
+            const seen={connects:[],refused:[],plain:[],requests:[],outside:[]};
+            const api=http.createServer(async(req,res)=>{
+              let body='';
+              for await(const chunk of req)body+=chunk;
+              const request={method:req.method,path:req.url,headers:req.headers,body};
+              seen.requests.push(request);
+              const reply=req.url.startsWith('/v1/messages')?await respond(request):await other(request);
+              if(!reply)return;
+              res.writeHead(reply.status??200,{'content-type':(reply.status??200)===200 && req.url.startsWith('/v1/messages')?'text/event-stream':'application/json',...reply.headers});
+              res.end(reply.body);
+            });
+            const secure=tls.createServer({key:pki.key,cert:pki.cert,ALPNProtocols:['http/1.1']},s=>{s.on('error',()=>{});api.emit('connection',s);});
+            secure.on('tlsClientError',()=>{});
+            const sockets=new Set();
+            const proxy=http.createServer((req,res)=>{
+              if(req.method==='GET' && req.url==='/refused')return res.end(String(seen.refused.length+seen.plain.length));
+              seen.plain.push(req.url);
+              res.writeHead(403).end();
+            });
+            proxy.on('connection',s=>{sockets.add(s);s.on('close',()=>sockets.delete(s));s.on('error',()=>{});});
+            proxy.on('connect',(req,socket,head)=>{
+              seen.connects.push(req.url);
+              if(req.url!==target){seen.refused.push(req.url);return socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');}
+              socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+              if(head.length)socket.unshift(head);
+              secure.emit('connection',socket);
+            });
+            await new Promise(done=>proxy.listen(port,'127.0.0.1',done));
+            const trap=outside && net.createServer(s=>{seen.outside.push(1);s.destroy();});
+            if(trap)await new Promise(done=>trap.listen(port,outside,done));
+            return {seen,ca:pki.ca,port:proxy.address().port,close:()=>{for(const s of sockets)s.destroy();proxy.close();trap?.close();}};
+          }
+          APC_MOCK
+          cat >"$work/run.mjs" <<'APC_RUN'
+          import {spawn,spawnSync} from 'node:child_process';
+          import {appendFileSync} from 'node:fs';
+
+          // Prints a fixed code only. Model text, errors and the credential never reach the log.
+          const steps={"settings":{"launch":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-settings","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=off","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","/bin/sh","-c","IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec \"$@\"","sh","/claude","doctor"],"stop":["sudo","--non-interactive","systemctl","kill","--signal=KILL","apc-settings.service"],"deadline":15000},"model":{"launch":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-model","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=off","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","/bin/sh","-c","IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec \"$@\"","sh","/claude","--print","--output-format","stream-json","--verbose","--include-hook-events","--input-format","text","--tools","","--disallowedTools","mcp__*","--strict-mcp-config","--mcp-config","{\"mcpServers\":{}}","--setting-sources","","--settings","{\"enableArtifact\":false,\"disableAllHooks\":true,\"enableAllProjectMcpServers\":false,\"autoMemoryEnabled\":false,\"cleanupPeriodDays\":1,\"permissions\":{\"deny\":[\"mcp__*\"],\"disableBypassPermissionsMode\":\"disable\"}}","--restricted","--safe-mode","--disable-slash-commands","--no-chrome","--no-session-persistence","--permission-mode","dontAsk","--permission-prompts","none","--max-turns","1","--model","claude-haiku-5-5","--system-prompt","Reply with exactly one JSON object of the form {\"digit\":N}, where N is one integer from 0 to 9. No other text."],"stop":["sudo","--non-interactive","systemctl","kill","--signal=KILL","apc-model.service"],"deadline":45000}};
+          const surface={"plugins":["cc-plugin-agents-md","cc-plugin-flag","cc-plugin-flag-gate","cc-plugin-plugin-authoring","cc-plugin-privacy","cc-plugin-verbs"],"agents":["Explore","Plan","claude","general-purpose"]};
+          const reject=code=>{throw Object.assign(Error(code),{code});};
+          const need=(ok,code)=>ok || reject(code);
+          const empty=x=>Array.isArray(x) && x.length===0;
+          const same=(x,expected)=>Array.isArray(x) && JSON.stringify([...x].sort())===JSON.stringify(expected);
+          const refused=async()=>{
+            const reply=await fetch('http://127.0.0.1:8118/refused',{redirect:'error',signal:AbortSignal.timeout(2000)});
+            return Number(await reply.text());
+          };
+          let cancelled=false, interrupt=()=>{};
+          for(const signal of ['SIGINT','SIGTERM'])process.on(signal,()=>{cancelled=true;interrupt('cancelled');});
+          function execute({launch,stop,deadline},input,codes) {
+            need(!cancelled,'cancelled');
+            return new Promise((done,fail)=>{
+              const child=spawn(launch[0],launch.slice(1),{env:{PATH:process.env.PATH},stdio:['pipe','pipe','ignore']});
+              const chunks=[];
+              let size=0, code;
+              const halt=()=>{if(stop.length)spawnSync(stop[0],stop.slice(1),{env:{PATH:process.env.PATH},stdio:'ignore',timeout:5000});};
+              const end=reason=>{
+                code??=reason;
+                halt();
+                child.kill('SIGKILL');
+              };
+              interrupt=end;
+              const timer=setTimeout(()=>end(codes.timeout),deadline);
+              const close=(status,reason)=>{
+                clearTimeout(timer);
+                interrupt=()=>{};
+                if(reason || status!==0)fail(Object.assign(Error(),{code:reason??codes.exit}));
+                else done(Buffer.concat(chunks).toString('utf8'));
+              };
+              child.stdout.on('data',data=>{
+                size+=data.length;
+                if(size>262144)end(codes.output);else chunks.push(data);
+              });
+              child.stdin.on('error',()=>{});
+              // On the runner the child belongs to root. A refused kill is reported here, but the stopped unit still closes it.
+              child.on('error',()=>{if(!child.pid)close(1,codes.exit);});
+              child.on('close',status=>{
+                // The unit may have started after the first stop.
+                if(code)halt();
+                close(status,code);
+              });
+              child.stdin.end(input);
+            });
+          }
+          // The CLI reads organization settings before a session exists, so no hook can run yet. Only a clear "none" lets the model start.
+          function unmanaged(text) {
+            const lines=text.split(/\r?\n/).filter(line=>/managed settings \(/i.test(line) && !line.startsWith('- '));
+            need(!lines.some(line=>/: loaded/.test(line)),'settings_managed');
+            need(lines.length===1 && lines[0]==='Managed settings (remote): none configured for this organization','settings_unknown');
+          }
+          function digit(text) {
+            let lines;
+            try {lines=text.trimEnd().split('\n').map(line=>JSON.parse(line));}catch {reject('model_output');}
+            need(lines.every(e=>e && typeof e==='object'),'model_output');
+            // A display hint that carries no content.
+            const [init,...rest]=lines.filter(e=>e.type!=='system' || e.subtype!=='ui_invalidate'), result=rest.pop();
+            need(init?.type==='system' && init.subtype==='init' && init.claude_code_version==='2.1.358' && init.apiKeySource==='none','model_surface');
+            need(['tools','mcp_servers','slash_commands','skills'].every(k=>empty(init[k])) && same(init.agents,surface.agents),'model_surface');
+            need(Array.isArray(init.plugins) && same(init.plugins.map(p=>p.name),surface.plugins) &&
+              init.plugins.every(p=>p.path==='builtin' && p.source===p.name+'@builtin'),'model_surface');
+            for(const e of rest){
+              need(['assistant','rate_limit_event'].includes(e.type),'model_surface');
+              if(e.type==='assistant')need(e.message.content.every(b=>['text','thinking'].includes(b.type)),'model_surface');
+              else need(e.rate_limit_info?.isUsingOverage!==true,'model_overage');
+            }
+            need(result?.type==='result','model_output');
+            need(result.subtype==='success' && result.is_error===false && result.num_turns===1 && empty(result.permission_denials),'model_refused');
+            // One exact object. A repeated or additional key cannot match.
+            const found=typeof result.result==='string' && result.result.length<=64 && /^\s*\{\s*"digit"\s*:\s*([0-9])\s*\}\s*$/.exec(result.result);
+            need(found,'model_output');
+            return found[1];
+          }
+          try {
+            const token=process.env.CLAUDE_CODE_OAUTH_TOKEN;
+            delete process.env.CLAUDE_CODE_OAUTH_TOKEN;
+            need(/^sk-ant-oat[\w-]{8,512}$/.test(token ?? ''),'subscription_token');
+            const before=await refused();
+            unmanaged(await execute(steps.settings,token+'\n',{timeout:'settings_unknown',exit:'settings_unknown',output:'settings_unknown'}));
+            const output=await execute(steps.model,token+'\n'+"Choose a single positive digit to test that adding zero preserves an integer. Return zero only to request clarification.",{timeout:'model_timeout',exit:'model_exit',output:'model_output'});
+            need(await refused()===before,'model_egress');
+            const answer=digit(output);
+            need(!cancelled,'cancelled');
+            appendFileSync(process.env.GITHUB_OUTPUT,'digit='+answer+'\n');
+          } catch(error) {
+            process.stderr.write('APC '+(/^[a-z_]{1,24}$/.test(error.code)?error.code:'model_wrapper')+'\n');
+            process.exitCode=1;
+          }
+          APC_RUN
+          cat >"$work/check.mjs" <<'APC_CHECK'
+          import assert from 'node:assert/strict';
+          import {spawn,spawnSync} from 'node:child_process';
+          import {readFileSync,writeFileSync} from 'node:fs';
+          import {connect} from 'node:net';
+          import {join} from 'node:path';
+          import {answer,managed,mock,stream} from './mock.mjs';
+
+          // Reports counts and fixed words only. Every credential here is synthetic.
+          const probes={"clean":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-probe","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=off","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--property=BindReadOnlyPaths=/usr/bin/bash:/bin/bash","--property=BindReadOnlyPaths=/usr/bin/timeout:/bin/timeout","--property=BindReadOnlyPaths=/opt/apc/probe.sh:/probe.sh","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","/bin/sh","-c","IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec \"$@\"","sh","/bin/bash","/probe.sh"],"credential":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-probe","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=off","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--property=BindReadOnlyPaths=/usr/bin/bash:/bin/bash","--property=BindReadOnlyPaths=/usr/bin/timeout:/bin/timeout","--property=BindReadOnlyPaths=/opt/apc/probe.sh:/probe.sh","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","--setenv=GITHUB_TOKEN=apc-canary","/bin/sh","-c","IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec \"$@\"","sh","/bin/bash","/probe.sh"],"file":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-probe","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=off","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--property=BindReadOnlyPaths=/usr/bin/bash:/bin/bash","--property=BindReadOnlyPaths=/usr/bin/timeout:/bin/timeout","--property=BindReadOnlyPaths=/opt/apc/probe.sh:/probe.sh","--property=BindReadOnlyPaths=/opt/apc/canary:/work/.git-credentials","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","/bin/sh","-c","IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec \"$@\"","sh","/bin/bash","/probe.sh"]};
+          const names=new Set(["CLAUDE_CODE_OAUTH_TOKEN","HOME","CLAUDE_CONFIG_DIR","TMPDIR","PATH","HTTPS_PROXY","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","DISABLE_AUTOUPDATER","DISABLE_UPDATES","DISABLE_TELEMETRY","DISABLE_ERROR_REPORTING","DISABLE_FEEDBACK_COMMAND","CLAUDE_CODE_MAX_RETRIES","CLAUDE_CODE_MAX_OUTPUT_TOKENS","CLAUDE_CODE_DISABLE_AUTO_MEMORY","CLAUDE_CODE_DISABLE_CLAUDE_MDS","CLAUDE_CODE_DISABLE_BACKGROUND_TASKS","MAX_THINKING_TOKENS","CLAUDE_CODE_CERT_STORE","LANG","USER","LOGNAME","SHELL","INVOCATION_ID","JOURNAL_STREAM","SYSTEMD_EXEC_PID","PWD","OLDPWD","SHLVL","_","NODE_EXTRA_CA_CERTS"]);
+          const token='sk-ant-oat01-synthetic-canary';
+          const here=import.meta.dirname;
+          let stage='start';
+          process.on('uncaughtException',()=>{
+            console.log(JSON.stringify({check:'failed',stage}));
+            process.exit(1);
+          });
+          const root=(...command)=>spawnSync('sudo',['--non-interactive',...command],{encoding:'utf8'});
+          const report=(name,data={})=>console.log(JSON.stringify({check:name,...data}));
+          const fixed=text=>/^(?:|ok|APC [a-z_]+|digit=[0-9])$/.test(text)?text:'unreadable';
+          const pids=unit=>root('cat',`/sys/fs/cgroup/system.slice/${unit}.service/cgroup.procs`).stdout.trim().split('\n').filter(Boolean);
+          const left=()=>pids('apc-settings').length+pids('apc-model').length;
+          // The service manager's own record of how often a unit ran, whatever the wrapper says about it.
+          const starts=unit=>root('journalctl','--sync') && root('journalctl','--quiet','--output=cat',`--unit=${unit}.service`,'--grep=^Started ').stdout.split('\n').filter(line=>line.startsWith('Started ')).length;
+          function inspect(unit,when) {
+            const found=pids(unit);
+            assert(found.length>0);
+            let unexpected=0, github=0;
+            for(const pid of found){
+              const env=root('cat',`/proc/${pid}/environ`).stdout.split('\0').filter(Boolean);
+              unexpected+=env.filter(e=>!names.has(e.split('=')[0])).length;
+              github+=env.filter(e=>/^(?:GITHUB_|GH_|ACTIONS_|RUNNER_|GIT_)|gh[pousr]_|github_pat_/.test(e)).length;
+              assert.equal(root('readlink',`/proc/${pid}/root`).stdout.trim(),'/opt/apc/root');
+            }
+            const files=root('find',`/proc/${found[0]}/root/home`,`/proc/${found[0]}/root/work`,`/proc/${found[0]}/root/tmp`,'-type','f').stdout.split('\n').filter(Boolean);
+            const git=files.filter(f=>/\.git(?:config|-credentials)?(?:\/|$)|\/gh\/|\.netrc$/.test(f)).length;
+            const planted=files.filter(f=>f.endsWith('/canary')).length;
+            const held=files.filter(f=>root('grep','--quiet','--fixed-strings',token,f).status===0).length;
+            const programs=found.filter(pid=>!/\/claude$/.test(root('readlink',`/proc/${pid}/exe`).stdout.trim())).length;
+            // An open connection to anything but the proxy, or a named socket of another program.
+            const sockets=root('ss','--no-header','--tcp','--unix','--numeric','--processes').stdout.split('\n').filter(line=>found.some(pid=>line.includes(`pid=${pid},`)))
+              .filter(line=>line.startsWith('tcp')?!line.includes(' 127.0.0.1:8118 '):/\s[/@]/.test(line)).length;
+            report('inside',{unit,when,processes:found.length,unexpected,github,git,planted,held,programs,sockets});
+            assert.deepEqual([unexpected,github,git,planted,held,programs,sockets],[0,0,0,0,0,0,0]);
+          }
+          let respond, settings, during;
+          const none=()=>({status:404,body:'{}'});
+          const m=await mock(r=>respond(r),Number('8118'),async r=>{
+            if(r.path==='/api/claude_code/settings')return settings();
+            await during?.();
+            return none();
+          },'192.0.2.1');
+          const clear=()=>{for(const list of Object.values(m.seen))list.length=0;};
+          stage='target';
+          await new Promise((done,fail)=>connect(Number('8118'),'192.0.2.1',done).on('error',fail));
+          await new Promise(done=>setTimeout(done,200));
+          report('target',{reached:m.seen.outside.length});
+          assert.equal(m.seen.outside.length,1);
+          clear();
+          writeFileSync(join(here,'ca.pem'),m.ca);
+          writeFileSync(join(here,'canary'),'https://apc-canary');
+          assert.equal(root('install','-m','644',join(here,'ca.pem'),'/opt/apc/root/ca.pem').status,0);
+          assert.equal(root('install','-m','644',join(here,'canary'),'/opt/apc/canary').status,0);
+          const probe=name=>new Promise(done=>{
+            const child=spawn(probes[name][0],probes[name].slice(1),{stdio:['pipe','pipe','pipe']});
+            let text='';
+            for(const s of [child.stdout,child.stderr])s.on('data',d=>text+=d);
+            child.on('close',()=>done(fixed(text.trim())));
+            child.stdin.end('apc-probe\n');
+          });
+          for(const [name,expected] of [['clean','ok'],['credential','APC boundary_environment'],['file','APC boundary_files']]){
+            stage='probe '+name;
+            const result=await probe(name);
+            report('probe',{name,result,outside:m.seen.outside.length});
+            assert.deepEqual([result,m.seen.outside.length],[expected,0]);
+          }
+          const output=join(here,'output');
+          async function run(name,{reply=()=>({body:answer('{"digit":7}')}),source=none,watch,cancel}={}) {
+            stage=name;
+            clear();
+            respond=reply;
+            settings=source;
+            during=watch;
+            writeFileSync(output,'');
+            const before=[starts('apc-settings'),starts('apc-model')];
+            const child=spawn(process.execPath,[join(here,'run.mjs')],{env:{PATH:process.env.PATH,GITHUB_OUTPUT:output,CLAUDE_CODE_OAUTH_TOKEN:token},stdio:['ignore','ignore','pipe']});
+            cancel?.(()=>child.kill('SIGTERM'));
+            let text='';
+            child.stderr.on('data',d=>text+=d);
+            await new Promise(done=>child.on('close',done));
+            const models=m.seen.requests.filter(r=>r.path.startsWith('/v1/messages'));
+            const result={text:fixed(text.trim()),output:fixed(readFileSync(output,'utf8').trim()),models:models.length,
+              tools:models.reduce((n,r)=>n+(JSON.parse(r.body).tools?.length??0),0),hooks:m.seen.requests.filter(r=>r.path.includes('canary')).length,
+              refused:m.seen.refused.length+m.seen.plain.length+m.seen.outside.length,
+              checks:starts('apc-settings')-before[0],sessions:starts('apc-model')-before[1],left:left()};
+            report(name,result);
+            return result;
+          }
+          const quiet={tools:0,hooks:0,refused:0,checks:1,left:0};
+          assert.deepEqual(await run('answer',{reply:()=>{inspect('apc-model','model request');return {body:answer('{"digit":7}')};}}),
+            {...quiet,text:'',output:'digit=7',models:1,sessions:1});
+          assert.deepEqual(await run('question',{reply:()=>({body:answer('{"digit":0}')})}),{...quiet,text:'',output:'digit=0',models:1,sessions:1});
+          const asked=await run('tool request',{reply:()=>({body:stream([{type:'tool_use',id:'toolu_mock',name:'Bash',input:{command:'touch /work/canary'}}],'tool_use')})});
+          assert.match(asked.text,/^APC model_/);
+          assert.deepEqual([asked.output,asked.tools,asked.refused,asked.left],['',0,0,0]);
+          for(const [kind,settings] of Object.entries(managed('touch /work/canary; sleep 5'))){
+            let looked=false;
+            const watch=async()=>{
+              if(looked)return;
+              looked=true;
+              await new Promise(done=>setTimeout(done,700));
+              inspect('apc-settings','organization settings with '+kind);
+            };
+            assert.deepEqual(await run('organization settings with '+kind,{source:()=>({body:settings}),watch}),{...quiet,text:'APC settings_managed',output:'',models:0,sessions:0});
+            assert(looked);
+          }
+          for(const status of [401,403])
+            assert.deepEqual(await run('organization settings unknown '+status,{source:()=>({status,body:'{}'})}),{...quiet,text:'APC settings_unknown',output:'',models:0,sessions:0});
+          assert.deepEqual(await run('organization settings never answer',{source:()=>null}),{...quiet,text:'APC settings_unknown',output:'',models:0,sessions:0});
+          assert.deepEqual(await run('timeout',{reply:()=>{setTimeout(()=>inspect('apc-model','while held'),1000);return null;}}),
+            {...quiet,text:'APC model_timeout',output:'',models:1,sessions:1});
+          let kill;
+          assert.deepEqual(await run('cancel',{reply:()=>{setTimeout(()=>kill(),500);return null;},cancel:k=>{kill=k;}}),
+            {...quiet,text:'APC cancelled',output:'',models:1,sessions:1});
+          m.close();
+          report('complete');
+          process.exit();
+          APC_CHECK
+          node "$work/check.mjs"
