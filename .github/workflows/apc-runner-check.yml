@@ -246,10 +246,37 @@ jobs:
             esac
           done < /proc/self/status
           shopt -s nullglob dotglob
+          reject_root_entry() {
+            local path=$1 point=$1 id parent device subtree mountpoint rest saw_root=0 mounted=0 malformed=0
+            # mountinfo escapes these four characters in paths.
+            point=${point//\\/\\134}
+            point=${point//$'\t'/\\011}
+            point=${point//$'\n'/\\012}
+            point=${point// /\\040}
+            if ! {
+              while IFS=' ' read -r id parent device subtree mountpoint rest; do
+                if [[ ! $id =~ ^[0-9]+$ || ! $parent =~ ^[0-9]+$ || ! $device =~ ^[0-9]+:[0-9]+$ ||
+                    -z $subtree || -z $mountpoint || $rest != *' - '* ]]; then
+                  malformed=1
+                  break
+                fi
+                if [[ $mountpoint == '/' ]]; then saw_root=1; fi
+                if [[ $mountpoint == "$point" ]]; then mounted=1; fi
+              done
+            } 2>/dev/null < /proc/self/mountinfo; then
+              fail files_root_unavailable
+            fi
+            (( saw_root && ! malformed )) || fail files_root_unavailable
+            (( ! mounted )) || fail files_root_mount
+            [[ ! -L $path ]] || fail files_root_link
+            [[ ! -d $path ]] || fail files_root_directory
+            [[ ! -f $path ]] || fail files_root_file
+            fail files_root_other
+          }
           for path in /*; do
-            case "$path" in
-              /bin|/claude|/dev|/etc|/home|/lib|/lib64|/probe.sh|/proc|/run|/sys|/tmp|/work|/ca.pem) ;;
-              *) fail files_root ;;
+            case "${path##*/}" in
+              bin|claude|dev|etc|home|lib|lib64|probe.sh|proc|run|sys|tmp|work|ca.pem) ;;
+              *) reject_root_entry "$path" ;;
             esac
           done
           for path in /bin/*; do case "$path" in /bin/apc-first-exec|/bin/bash|/bin/timeout) ;; *) fail programs ;; esac; done
@@ -326,6 +353,22 @@ jobs:
           # The target answers and is counted from outside the boundary, so its silence from inside means something.
           timeout 2 bash -c 'exec 3<>/dev/tcp/192.0.2.1/8118' >/dev/null 2>&1 || fail target_connect "$?" "$?" 0
           expect_refusals target_count 1
+          root_view() (
+            if [[ ! -d /opt/apc/root || -L /opt/apc/root || ! -r /opt/apc/root || ! -x /opt/apc/root ]]; then
+              printf 'unavailable'
+              return
+            fi
+            shopt -s nullglob dotglob
+            local path
+            for path in /opt/apc/root/*; do
+              case "${path##*/}" in
+                bin|claude|dev|etc|home|lib|lib64|probe.sh|proc|run|sys|tmp|work|ca.pem) ;;
+                *) printf 'unexpected'; return ;;
+              esac
+            done
+            printf 'matches'
+          )
+          before=$(root_view)
           if details=$(
             {
               status=0
@@ -340,11 +383,14 @@ jobs:
             [[ $status =~ ^[0-9]{1,3}$ ]] || status=unknown
             probe_code=none
             while IFS= read -r line; do
-              if [[ $line =~ ^APC\ boundary_(first_(mode|environment_(800|invalid)|input|exec)|input|environment(_(pressure(_sentinel)?|locale|terminal|shell|manager|runner|(mixed|unclassified)_(initial|later|both|unavailable)_[0-9a-f]{3}))?|user|capability|privileges|groups|files_(root|config|home|work|tmp|run|run_systemd)|programs|writable|processes|proxy|network|destination)$ ]]; then
+              if [[ $line =~ ^APC\ boundary_(first_(mode|environment_(800|invalid)|input|exec)|input|environment(_(pressure(_sentinel)?|locale|terminal|shell|manager|runner|(mixed|unclassified)_(initial|later|both|unavailable)_[0-9a-f]{3}))?|user|capability|privileges|groups|files_(root(_(mount|directory|link|file|other|unavailable))?|config|home|work|tmp|run|run_systemd)|programs|writable|processes|proxy|network|destination)$ ]]; then
                 probe_code=${BASH_REMATCH[1]}
                 break
               fi
             done <<<"$details"
+            case "$probe_code" in
+              files_root|files_root_*) printf 'APC check_root_view before=%s after=%s\n' "$before" "$(root_view)" >&2 ;;
+            esac
             fail probe 1 "$status" 1 "$probe_code"
           fi
           # The probe adds the one destination that the proxy refused.
@@ -429,10 +475,37 @@ jobs:
             esac
           done < /proc/self/status
           shopt -s nullglob dotglob
+          reject_root_entry() {
+            local path=$1 point=$1 id parent device subtree mountpoint rest saw_root=0 mounted=0 malformed=0
+            # mountinfo escapes these four characters in paths.
+            point=${point//\\/\\134}
+            point=${point//$'\t'/\\011}
+            point=${point//$'\n'/\\012}
+            point=${point// /\\040}
+            if ! {
+              while IFS=' ' read -r id parent device subtree mountpoint rest; do
+                if [[ ! $id =~ ^[0-9]+$ || ! $parent =~ ^[0-9]+$ || ! $device =~ ^[0-9]+:[0-9]+$ ||
+                    -z $subtree || -z $mountpoint || $rest != *' - '* ]]; then
+                  malformed=1
+                  break
+                fi
+                if [[ $mountpoint == '/' ]]; then saw_root=1; fi
+                if [[ $mountpoint == "$point" ]]; then mounted=1; fi
+              done
+            } 2>/dev/null < /proc/self/mountinfo; then
+              fail files_root_unavailable
+            fi
+            (( saw_root && ! malformed )) || fail files_root_unavailable
+            (( ! mounted )) || fail files_root_mount
+            [[ ! -L $path ]] || fail files_root_link
+            [[ ! -d $path ]] || fail files_root_directory
+            [[ ! -f $path ]] || fail files_root_file
+            fail files_root_other
+          }
           for path in /*; do
-            case "$path" in
-              /bin|/claude|/dev|/etc|/home|/lib|/lib64|/probe.sh|/proc|/run|/sys|/tmp|/work|/ca.pem) ;;
-              *) fail files_root ;;
+            case "${path##*/}" in
+              bin|claude|dev|etc|home|lib|lib64|probe.sh|proc|run|sys|tmp|work|ca.pem) ;;
+              *) reject_root_entry "$path" ;;
             esac
           done
           for path in /bin/*; do case "$path" in /bin/apc-first-exec|/bin/bash|/bin/timeout) ;; *) fail programs ;; esac; done
@@ -754,7 +827,8 @@ jobs:
           const fixed=text=>/^(?:|ok|APC [a-z_]+|digit=[0-9])$/.test(text) || environmentDiagnostic.test(text)?text:'unreadable';
           const logCodes=new Set(['','ok',
             ...['mode','environment_800','environment_invalid','input','exec','unit_unverified'].map(code=>'APC boundary_first_'+code),
-            ...['root','config','home','work','tmp','run','run_systemd'].map(code=>'APC boundary_files_'+code),
+            ...['root','root_mount','root_directory','root_link','root_file','root_other','root_unavailable',
+              'config','home','work','tmp','run','run_systemd'].map(code=>'APC boundary_files_'+code),
             ...['environment','environment_pressure','environment_pressure_sentinel','environment_locale','environment_terminal',
               'environment_shell','environment_manager','environment_runner'].map(code=>'APC boundary_'+code),
             ...['subscription_token','settings_unknown','settings_managed','model_timeout','model_exit','model_output','model_egress',
