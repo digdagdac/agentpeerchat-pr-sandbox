@@ -41,7 +41,134 @@ jobs:
           echo 'b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5  '"$file" | sha256sum --check --status
           sudo install -m 755 "$file" $root/claude
           rm "$file"
-          sudo install -m 755 /usr/bin/dash $root/bin/sh
+          first_failure() { printf 'APC check_first_install\n' >&2; exit 1; }
+          first=$(mktemp 2>/dev/null) || first_failure
+          trap 'rm -f -- "$first"' EXIT
+          base64 --decode >"$first" 2>/dev/null <<'APC_FIRST_EXEC' || first_failure
+          f0VMRgIBAQAAAAAAAAAAAAIAPgABAAAAOCAAAQAAAABAAAAAAAAAADgYAAAAAAAAAAAAAEAAOAAE
+          AEAABQAEAAYAAAAEAAAAQAAAAAAAAABAAAABAAAAAEAAAAEAAAAA4AAAAAAAAADgAAAAAAAAAAgA
+          AAAAAAAAAQAAAAQAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAQAAAAA3EAAAAAAAADcQAAAAAAAAABAA
+          AAAAAAABAAAABQAAADgQAAAAAAAAOCAAAQAAAAA4IAABAAAAAHMHAAAAAAAAcwcAAAAAAAAAEAAA
+          AAAAAFHldGQGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAA
+          AAAAuCQAAQAAAAB8JQABAAAAAOgkAAEAAAAAQiUAAQAAAABRCwABAAAAAHAEAAEAAAAAFAoAAQAA
+          AACQBAABAAAAAIMKAAEAAAAAsAQAAQAAAAAAAAAAAAAAAAAAAAAAAAAAQ0xBVURFX0NPREVfT0FV
+          VEhfVE9LRU49AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACDCwABAAAAAPIKAAEAAAAATwoAAQAAAACF
+          CQABAAAAAHANAAEAAAAArQ4AAQAAAABiDgABAAAAAC8OAAEAAAAA0g0AAQAAAAB4DgABAAAAAJIO
+          AAEAAAAA7g4AAQAAAACfDQABAAAAAOYNAAEAAAAAQQ4AAQAAAAAIDgABAAAAANgOAAEAAAAAZAsA
+          AQAAAACSDQABAAAAAAAAAAAAAAAATk9ERV9FWFRSQV9DQV9DRVJUUz0vY2EucGVtAAAAAACaCgAB
+          AAAAAKQKAAEAAAAAAAAAAAAAAAAAAAAAAAAAAOoKAAEAAAAASAoAAQAAAAAAAAAAAAAAAAAAAAAA
+          AAAA6goAAQAAAAB9CQABAAAAAKIJAAEAAAAAWwoAAQAAAADPCgABAAAAANYJAAEAAAAAsgkAAQAA
+          AABoCQABAAAAAPgJAAEAAAAANhAAAQAAAAAACgABAAAAAJgPAAEAAAAArgoAAQAAAADCCgABAAAA
+          AIgIAAEAAAAAHQoAAQAAAAA2EAABAAAAABIKAAEAAAAAmggAAQAAAABXCwABAAAAACgLAAEAAAAA
+          LwoAAQAAAADeCgABAAAAADQLAAEAAAAAFgsAAQAAAACJCgABAAAAAMEJAAEAAAAA2QoAAQAAAADs
+          CQABAAAAANYOAAEAAAAAgQoAAQAAAADBDQABAAAAAG0JAAEAAAAAKQ8AAQAAAAAAAAAAAAAAAAAA
+          AAAAAAAAAg0AAQAAAACICwABAAAAAAAAAAAAAAAAggwAAQAAAAAECwABAAAAAAAAAAAAAAAAlAwA
+          AQAAAABWCgABAAAAAAAAAAAAAAAAyQwAAQAAAACKCQABAAAAAAAAAAAAAAAAkgsAAQAAAAB8DQAB
+          AAAAAAAAAAAAAAAARw0AAQAAAADWDgABAAAAAAAAAAAAAAAAmwwAAQAAAADWDgABAAAAAAAAAAAA
+          AAAAOwwAAQAAAADWDgABAAAAAAAAAAAAAAAAngsAAQAAAADWDgABAAAAAAAAAAAAAAAAzgwAAQAA
+          AADWDgABAAAAAAAAAAAAAAAADw0AAQAAAADWDgABAAAAAAAAAAAAAAAASwwAAQAAAAAnDwABAAAA
+          AAAAAAAAAAAA5AsAAQAAAAC9DQABAAAAAAAAAAAAAAAAsAsAAQAAAADWDgABAAAAAAAAAAAAAAAA
+          YwwAAQAAAADWDgABAAAAAAAAAAAAAAAAFgwAAQAAAADWDgABAAAAAAAAAAAAAAAAAgwAAQAAAAAn
+          DwABAAAAAAAAAAAAAAAA6wwAAQAAAAB7CwABAAAAAAAAAAAAAAAA5gwAAQAAAACXDQABAAAAAAAA
+          AAAAAAAAAAAAAAAAAACvDAABAAAAAI4LAAEAAAAAAAAAAAAAAAAHDQABAAAAAI4LAAEAAAAAAAAA
+          AAAAAADDDAABAAAAAGcKAAEAAAAAAAAAAAAAAAAoDQABAAAAAAAAAAAAAAAAAQAAAAAAAAC0DAAB
+          AAAAAAAAAAAAAAAAAgAAAAAAAAA2DQABAAAAAAAAAAAAAAAAAwAAAAAAAADQCwABAAAAAHkKAAEA
+          AAAAAAAAAAAAAAAAAAAAAAAAAC9iaW4vYXBjLWZpcnN0LWV4ZWMAAAAAAAAAAAAAAAAAQ0xBVURF
+          X0NPREVfT0FVVEhfVE9LRU4AeyJtY3BTZXJ2ZXJzIjp7fX0AeyJlbmFibGVBcnRpZmFjdCI6ZmFs
+          c2UsImRpc2FibGVBbGxIb29rcyI6dHJ1ZSwiZW5hYmxlQWxsUHJvamVjdE1jcFNlcnZlcnMiOmZh
+          bHNlLCJhdXRvTWVtb3J5RW5hYmxlZCI6ZmFsc2UsImNsZWFudXBQZXJpb2REYXlzIjoxLCJwZXJt
+          aXNzaW9ucyI6eyJkZW55IjpbIm1jcF9fKiJdLCJkaXNhYmxlQnlwYXNzUGVybWlzc2lvbnNNb2Rl
+          IjoiZGlzYWJsZSJ9fQB0ZXh0AC0tc3lzdGVtLXByb21wdAAtLXByaW50AFBBVEg9L25vbmV4aXN0
+          ZW50AHNrLWFudC1vYXQALS1vdXRwdXQtZm9ybWF0AC0taW5wdXQtZm9ybWF0AC0tcGVybWlzc2lv
+          bi1wcm9tcHRzAC0taW5jbHVkZS1ob29rLWV2ZW50cwAtLW1heC10dXJucwAtLXRvb2xzAC0tZGlz
+          YWxsb3dlZFRvb2xzAC0tc2V0dGluZ3MALS1zZXR0aW5nLXNvdXJjZXMALS1kaXNhYmxlLXNsYXNo
+          LWNvbW1hbmRzAGRvY3RvcgBUTVBESVI9L3RtcABzdHJlYW0tanNvbgAvdXNyL3NiaW4vbm9sb2dp
+          bgAvY2EucGVtAC0tbW9kZWwAZG9udEFzawBsb29wYmFjawAvYmluL2Jhc2gAL3Byb2JlLnNoAC0t
+          c3RyaWN0LW1jcC1jb25maWcALS1tY3AtY29uZmlnAC0tdmVyYm9zZQBub25lAC0tbm8tY2hyb21l
+          AC9jbGF1ZGUAQ0xBVURFX0NPTkZJR19ESVI9L2hvbWUvYXBjLy5jbGF1ZGUALS1wZXJtaXNzaW9u
+          LW1vZGUALS1zYWZlLW1vZGUALS1uby1zZXNzaW9uLXBlcnNpc3RlbmNlAGFwYy1wcm9iZQAtLXJl
+          c3RyaWN0ZWQAQ0xBVURFX0NPREVfQ0VSVF9TVE9SRT1idW5kbGVkAEhPTUU9L2hvbWUvYXBjAEhU
+          VFBTX1BST1hZAERJU0FCTEVfVEVMRU1FVFJZAENMQVVERV9DT0RFX0RJU0FCTEVfQVVUT19NRU1P
+          UlkATk9ERV9FWFRSQV9DQV9DRVJUUwBDTEFVREVfQ09ERV9NQVhfT1VUUFVUX1RPS0VOUwBNQVhf
+          VEhJTktJTkdfVE9LRU5TAENMQVVERV9DT0RFX0RJU0FCTEVfQkFDS0dST1VORF9UQVNLUwBESVNB
+          QkxFX1VQREFURVMAQ0xBVURFX0NPREVfTUFYX1JFVFJJRVMAQ0xBVURFX0NPREVfRElTQUJMRV9D
+          TEFVREVfTURTAENMQVVERV9DT05GSUdfRElSAFRNUERJUgBESVNBQkxFX0FVVE9VUERBVEVSAFVT
+          RVIASk9VUk5BTF9TVFJFQU0AU0hFTEwAUEFUSABESVNBQkxFX0VSUk9SX1JFUE9SVElORwBMQU5H
+          AENMQVVERV9DT0RFX0NFUlRfU1RPUkUASE9NRQBMT0dOQU1FAERJU0FCTEVfRkVFREJBQ0tfQ09N
+          TUFORABJTlZPQ0FUSU9OX0lEAFNZU1RFTURfRVhFQ19QSUQAQ0xBVURFX0NPREVfRElTQUJMRV9O
+          T05FU1NFTlRJQUxfVFJBRkZJQwBIVFRQU19QUk9YWT1odHRwOi8vMTI3LjAuMC4xOjgxMTgATEFO
+          Rz1DLlVURi04AENMQVVERV9DT0RFX01BWF9PVVRQVVRfVE9LRU5TPTI1NgBjbGF1ZGUtaGFpa3Ut
+          NS01AERJU0FCTEVfVEVMRU1FVFJZPTEAQ0xBVURFX0NPREVfRElTQUJMRV9BVVRPX01FTU9SWT0x
+          AENMQVVERV9DT0RFX0RJU0FCTEVfQkFDS0dST1VORF9UQVNLUz0xAERJU0FCTEVfVVBEQVRFUz0x
+          AENMQVVERV9DT0RFX0RJU0FCTEVfQ0xBVURFX01EUz0xAERJU0FCTEVfQVVUT1VQREFURVI9MQBE
+          SVNBQkxFX0VSUk9SX1JFUE9SVElORz0xAERJU0FCTEVfRkVFREJBQ0tfQ09NTUFORD0xAENMQVVE
+          RV9DT0RFX0RJU0FCTEVfTk9ORVNTRU5USUFMX1RSQUZGSUM9MQBNQVhfVEhJTktJTkdfVE9LRU5T
+          PTAAQ0xBVURFX0NPREVfTUFYX1JFVFJJRVM9MAAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAw
+          MDAwMABSZXBseSB3aXRoIGV4YWN0bHkgb25lIEpTT04gb2JqZWN0IG9mIHRoZSBmb3JtIHsiZGln
+          aXQiOk59LCB3aGVyZSBOIGlzIG9uZSBpbnRlZ2VyIGZyb20gMCB0byA5LiBObyBvdGhlciB0ZXh0
+          LgBtY3BfXyoAQVBDIGJvdW5kYXJ5X2ZpcnN0X2lucHV0CgBBUEMgYm91bmRhcnlfZmlyc3RfbW9k
+          ZQoAQVBDIGJvdW5kYXJ5X2ZpcnN0X2Vudmlyb25tZW50X2ludmFsaWQKAEFQQyBib3VuZGFyeV9m
+          aXJzdF9leGVjCgBBUEMgYm91bmRhcnlfZmlyc3RfZW52aXJvbm1lbnRfODAwCgAAMe1IizwkSI10
+          JAhIjVT8EEiD5PDoCwAAAInHuDwAAAAPBQ8LVUiJ5UFXQVZBVFNIgezgAgAASIn4SIPg/kiD+AIP
+          lcBIhfYPlMEIwXVTSIn7SIs+SIX/dEiKB4TAdBpI/8e5UAgAAToBdRVI/8GKB0j/x4TAdfDrBblQ
+          CAABMcA6AXUdSItGCEiFwA+UwUiF0kAPlMdACM91B0iDPN4AdCu4AQAAAL8CAAAAvrkPAAG6GAAA
+          AA8FuAEAAABIgcTgAgAAW0FcQV5BX13DSIP7A3U0SIt+EEiF/3TGig+EyXQaSP/HvpEKAAE6DnUV
+          SP/Gig9I/8eEyXXw6wW+kQoAATHJOg51m4oIQb9AAQABQbxRCwABhMl0JzH/ic5FigQ8RDjGdRNA
+          inQ4AUj/x0CE9nXqRYoEPDH2RDjGdDHrB0GAPCQAdChNi2cQSYPHEE2F5HXBuAEAAAC/AgAAAL65
+          DwABuhgAAAAPBelJ////MfZIg/sDQA+UxkiJ1+gyAQAAg/gBdCCD+AJ1NrgBAAAAvwIAAAC+ExAA
+          AbojAAAADwXpEv///7gBAAAAvwIAAAC+0g8AAbonAAAADwXp9/7//0yNtQD9//++gAEAAbojAgAA
+          TIn36H0FAABIjb0Y/f//QYoEJITAdBxJ/8S5UQsAAToBdRdI/8FBigQkSf/EhMB17usFuVELAAEx
+          wDH2OgFAD5TG6BoEAACFwHR7McBIi4iwAwABSImMBTD///9Ig8AISD2YAAAAdeW4EwAAAEiD+wN1
+          DUjHRchQBAABuBQAAACJwEyJtMUw////SMeExTj///8AAAAASYt3CEiLPkiNlTD///+4OwAAAA8F
+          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
+          AAAAAAAAAQAAAAAAAAAAAAAAAAAAAA==
+          APC_FIRST_EXEC
+          echo '47c6665b8edd136c5b904f4662431685a03487935e7bbf5200430a2f6f9a2259  '"$first" | sha256sum --check --status 2>/dev/null || first_failure
+          elf=$(LC_ALL=C readelf -lW "$first" 2>/dev/null) || first_failure
+          [[ $elf == *'Elf file type is EXEC'* && $elf != *INTERP* && $elf != *DYNAMIC* ]] || first_failure
+          [[ $(od -An -tx1 -N20 "$first" 2>/dev/null | tr -d ' \n') == 7f454c4602010100000000000000000002003e00 ]] || first_failure
+          sudo install -o 0 -g 0 -m 0555 "$first" "$root/bin/apc-first-exec" >/dev/null 2>&1 || first_failure
+          [[ -f "$root/bin/apc-first-exec" && ! -L "$root/bin/apc-first-exec" &&
+             $(stat -c '%u:%g:%a' "$root/bin/apc-first-exec" 2>/dev/null) == '0:0:555' ]] || first_failure
+          echo '47c6665b8edd136c5b904f4662431685a03487935e7bbf5200430a2f6f9a2259  '"$root/bin/apc-first-exec" | sudo sha256sum --check --status 2>/dev/null || first_failure
           echo 'apc:x:48123:48123::/home/apc:/nonexistent' | sudo tee $root/etc/passwd >/dev/null
           sudo touch $root/bin/bash $root/bin/timeout $root/probe.sh
           sudo tee $base/probe.sh >/dev/null <<'APC_PROBE'
@@ -125,7 +252,7 @@ jobs:
               *) fail files_root ;;
             esac
           done
-          for path in /bin/*; do case "$path" in /bin/sh|/bin/bash|/bin/timeout) ;; *) fail programs ;; esac; done
+          for path in /bin/*; do case "$path" in /bin/apc-first-exec|/bin/bash|/bin/timeout) ;; *) fail programs ;; esac; done
           for path in /etc/*; do [ "$path" = /etc/passwd ] || fail files_config; done
           for path in /home/apc/*; do fail files_home; done
           for path in /work/*; do fail files_work; done
@@ -202,7 +329,7 @@ jobs:
           if details=$(
             {
               status=0
-              reply=$(printf 'apc-probe\n' | sudo --non-interactive systemd-run --quiet --pipe --wait --collect --expand-environment=no --unit=apc-probe --property=RootDirectory=/opt/apc/root --property=MountAPIVFS=yes --property=ProtectSystem=strict --property=PrivateDevices=yes --property=PrivateIPC=yes --property=ProtectProc=invisible --property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu --property=BindReadOnlyPaths=/usr/lib64:/lib64 --property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M --property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M --property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M --property=User=48123 --property=Group=48123 --property=WorkingDirectory=/work --property=UMask=0077 --property=NoNewPrivileges=yes --property=CapabilityBoundingSet= --property=AmbientCapabilities= --property=RestrictSUIDSGID=yes --property=RestrictNamespaces=yes --property=LockPersonality=yes --property=KeyringMode=private --property=ProtectKernelTunables=yes --property=ProtectKernelModules=yes --property=ProtectKernelLogs=yes --property=ProtectControlGroups=yes --property=ProtectClock=yes --property=ProtectHostname=yes --property=IPAddressDeny=any --property=IPAddressAllow=127.0.0.1 '--property=RestrictAddressFamilies=AF_INET AF_UNIX' --property=ReadOnlyPaths=-+/proc/pressure/memory --property=TasksMax=128 --property=MemoryMax=2G --property=LimitCORE=0 --property=MemoryPressureWatch=skip --property=RuntimeMaxSec=50 --property=TimeoutStopSec=1 --property=KillMode=control-group --property=SendSIGKILL=yes --property=BindReadOnlyPaths=/usr/bin/bash:/bin/bash --property=BindReadOnlyPaths=/usr/bin/timeout:/bin/timeout --property=BindReadOnlyPaths=/opt/apc/probe.sh:/probe.sh --setenv=HOME=/home/apc --setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude --setenv=TMPDIR=/tmp --setenv=PATH=/nonexistent --setenv=HTTPS_PROXY=http://127.0.0.1:8118 --setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 --setenv=DISABLE_AUTOUPDATER=1 --setenv=DISABLE_UPDATES=1 --setenv=DISABLE_TELEMETRY=1 --setenv=DISABLE_ERROR_REPORTING=1 --setenv=DISABLE_FEEDBACK_COMMAND=1 --setenv=CLAUDE_CODE_MAX_RETRIES=0 --setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256 --setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 --setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 --setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 --setenv=MAX_THINKING_TOKENS=0 --setenv=CLAUDE_CODE_CERT_STORE=bundled --setenv=LANG=C.UTF-8 /bin/sh -c 'IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec "$@"' sh /bin/bash /probe.sh) || status=$?
+              reply=$(printf 'apc-probe\n' | sudo --non-interactive systemd-run --quiet --pipe --wait --collect --expand-environment=no --unit=apc-probe --property=RootDirectory=/opt/apc/root --property=MountAPIVFS=yes --property=ProtectSystem=strict --property=PrivateDevices=yes --property=PrivateIPC=yes --property=ProtectProc=invisible --property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu --property=BindReadOnlyPaths=/usr/lib64:/lib64 --property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M --property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M --property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M --property=User=48123 --property=Group=48123 --property=WorkingDirectory=/work --property=UMask=0077 --property=NoNewPrivileges=yes --property=CapabilityBoundingSet= --property=AmbientCapabilities= --property=RestrictSUIDSGID=yes --property=RestrictNamespaces=yes --property=LockPersonality=yes --property=KeyringMode=private --property=ProtectKernelTunables=yes --property=ProtectKernelModules=yes --property=ProtectKernelLogs=yes --property=ProtectControlGroups=yes --property=ProtectClock=yes --property=ProtectHostname=yes --property=IPAddressDeny=any --property=IPAddressAllow=127.0.0.1 '--property=RestrictAddressFamilies=AF_INET AF_UNIX' --property=ReadOnlyPaths=-+/proc/pressure/memory --property=TasksMax=128 --property=MemoryMax=2G --property=LimitCORE=0 --property=MemoryPressureWatch=skip --property=RuntimeMaxSec=50 --property=TimeoutStopSec=1 --property=KillMode=control-group --property=SendSIGKILL=yes --property=BindReadOnlyPaths=/usr/bin/bash:/bin/bash --property=BindReadOnlyPaths=/usr/bin/timeout:/bin/timeout --property=BindReadOnlyPaths=/opt/apc/probe.sh:/probe.sh --setenv=HOME=/home/apc --setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude --setenv=TMPDIR=/tmp --setenv=PATH=/nonexistent --setenv=HTTPS_PROXY=http://127.0.0.1:8118 --setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 --setenv=DISABLE_AUTOUPDATER=1 --setenv=DISABLE_UPDATES=1 --setenv=DISABLE_TELEMETRY=1 --setenv=DISABLE_ERROR_REPORTING=1 --setenv=DISABLE_FEEDBACK_COMMAND=1 --setenv=CLAUDE_CODE_MAX_RETRIES=0 --setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256 --setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 --setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 --setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 --setenv=MAX_THINKING_TOKENS=0 --setenv=CLAUDE_CODE_CERT_STORE=bundled --setenv=LANG=C.UTF-8 /bin/apc-first-exec probe) || status=$?
               printf '\n%d\n' "$status"
               [[ $reply == ok ]]
             } 2>&1
@@ -213,7 +340,7 @@ jobs:
             [[ $status =~ ^[0-9]{1,3}$ ]] || status=unknown
             probe_code=none
             while IFS= read -r line; do
-              if [[ $line =~ ^APC\ boundary_(input|environment(_(pressure(_sentinel)?|locale|terminal|shell|manager|runner|(mixed|unclassified)_(initial|later|both|unavailable)_[0-9a-f]{3}))?|user|capability|privileges|groups|files_(root|config|home|work|tmp|run|run_systemd)|programs|writable|processes|proxy|network|destination)$ ]]; then
+              if [[ $line =~ ^APC\ boundary_(first_(mode|environment_(800|invalid)|input|exec)|input|environment(_(pressure(_sentinel)?|locale|terminal|shell|manager|runner|(mixed|unclassified)_(initial|later|both|unavailable)_[0-9a-f]{3}))?|user|capability|privileges|groups|files_(root|config|home|work|tmp|run|run_systemd)|programs|writable|processes|proxy|network|destination)$ ]]; then
                 probe_code=${BASH_REMATCH[1]}
                 break
               fi
@@ -308,7 +435,7 @@ jobs:
               *) fail files_root ;;
             esac
           done
-          for path in /bin/*; do case "$path" in /bin/sh|/bin/bash|/bin/timeout) ;; *) fail programs ;; esac; done
+          for path in /bin/*; do case "$path" in /bin/apc-first-exec|/bin/bash|/bin/timeout) ;; *) fail programs ;; esac; done
           for path in /etc/*; do [ "$path" = /etc/passwd ] || fail files_config; done
           for path in /home/apc/*; do fail files_home; done
           for path in /work/*; do fail files_work; done
@@ -427,7 +554,7 @@ jobs:
           import {appendFileSync} from 'node:fs';
 
           // Prints a fixed code only. Model text, errors and the credential never reach the log.
-          const steps={"settings":{"launch":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-settings","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=ReadOnlyPaths=-+/proc/pressure/memory","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=skip","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","/bin/sh","-c","IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec \"$@\"","sh","/claude","doctor"],"stop":["sudo","--non-interactive","systemctl","kill","--signal=KILL","apc-settings.service"],"deadline":15000},"model":{"launch":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-model","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=ReadOnlyPaths=-+/proc/pressure/memory","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=skip","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","/bin/sh","-c","IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec \"$@\"","sh","/claude","--print","--output-format","stream-json","--verbose","--include-hook-events","--input-format","text","--tools","","--disallowedTools","mcp__*","--strict-mcp-config","--mcp-config","{\"mcpServers\":{}}","--setting-sources","","--settings","{\"enableArtifact\":false,\"disableAllHooks\":true,\"enableAllProjectMcpServers\":false,\"autoMemoryEnabled\":false,\"cleanupPeriodDays\":1,\"permissions\":{\"deny\":[\"mcp__*\"],\"disableBypassPermissionsMode\":\"disable\"}}","--restricted","--safe-mode","--disable-slash-commands","--no-chrome","--no-session-persistence","--permission-mode","dontAsk","--permission-prompts","none","--max-turns","1","--model","claude-haiku-5-5","--system-prompt","Reply with exactly one JSON object of the form {\"digit\":N}, where N is one integer from 0 to 9. No other text."],"stop":["sudo","--non-interactive","systemctl","kill","--signal=KILL","apc-model.service"],"deadline":45000}};
+          const steps={"settings":{"launch":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-settings","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=ReadOnlyPaths=-+/proc/pressure/memory","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=skip","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","/bin/apc-first-exec","settings","loopback"],"stop":["sudo","--non-interactive","systemctl","kill","--signal=KILL","apc-settings.service"],"deadline":15000},"model":{"launch":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-model","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=ReadOnlyPaths=-+/proc/pressure/memory","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=skip","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","/bin/apc-first-exec","model","loopback"],"stop":["sudo","--non-interactive","systemctl","kill","--signal=KILL","apc-model.service"],"deadline":45000}};
           const surface={"plugins":["cc-plugin-agents-md","cc-plugin-flag","cc-plugin-flag-gate","cc-plugin-plugin-authoring","cc-plugin-privacy","cc-plugin-verbs"],"agents":["Explore","Plan","claude","general-purpose"]};
           const reject=code=>{throw Object.assign(Error(code),{code});};
           const need=(ok,code)=>ok || reject(code);
@@ -518,6 +645,90 @@ jobs:
             process.exitCode=1;
           }
           APC_RUN
+          cat >"$work/unit-observation.mjs" <<'APC_UNIT'
+          const service='org.freedesktop.systemd1';
+          const object='/org/freedesktop/systemd1';
+          const units=new Set(['apc-probe','apc-settings','apc-model']);
+          const sourceNames=['manager','unit','pass','files','pam','generated'];
+
+          export function observeUnit(root,unit) {
+            const unavailable=()=>{throw new Error('unit_unavailable');};
+            if(!units.has(unit))unavailable();
+            const bus=(signature,...args)=>{
+              const run=root('busctl','--system','--timeout=2s','--json=short',...args);
+              if(run.status!==0 || run.error)return unavailable();
+              try {
+                const decoded=JSON.parse(run.stdout);
+                if(decoded.type!==signature || !Object.hasOwn(decoded,'data'))return unavailable();
+                const {data}=decoded;
+                return data;
+              } catch {return unavailable();}
+            };
+            const path=bus('o','call',service,object,service+'.Manager','GetUnit','s',unit+'.service');
+            // A method reply wraps its returned arguments. A property returns a single value.
+            if(Array.isArray(path) && path.length!==1)unavailable();
+            const [unitPath]=Array.isArray(path)?path:[path];
+            if(unitPath!==object+'/unit/'+unit.replace('-','_2d')+'_2eservice')
+              unavailable();
+            const property=(iface,name,sig)=>bus(sig,'get-property',service,unitPath,service+'.'+iface,name);
+            const identity=()=>{
+              const pid=property('Service','MainPID','u');
+              const invocation=property('Unit','InvocationID','ay');
+              if(!Number.isSafeInteger(pid) || pid<=0 || !Array.isArray(invocation) || invocation.length!==16 ||
+                  !invocation.every(n=>Number.isInteger(n) && n>=0 && n<=255) || !invocation.some(Boolean))unavailable();
+              return {pid,invocation:Buffer.from(invocation).toString('hex'),unit};
+            };
+            const before=identity();
+            const effective={
+              environment:property('Service','Environment','as'),
+              passed:property('Service','PassEnvironment','as'),
+              files:property('Service','EnvironmentFiles','a(sb)'),
+              pam:property('Service','PAMName','s'),
+              login:property('Service','SetLoginEnvironment','b'),
+              unset:property('Service','UnsetEnvironment','as'),
+              dropIns:property('Unit','DropInPaths','as')
+            };
+            const after=identity();
+            if(before.pid!==after.pid || before.invocation!==after.invocation)return unavailable();
+            return {identity:before,effective};
+          }
+
+          export function effectiveUnit(snapshot,expected) {
+            const s=snapshot?.effective;
+            const strings=values=>Array.isArray(values) && values.every(v=>typeof v==='string');
+            if(!s || ![s.environment,s.passed,s.unset,s.dropIns].every(strings) ||
+                !Array.isArray(s.files) || !s.files.every(v=>Array.isArray(v) && v.length===2 &&
+                  typeof v[0]==='string' && typeof v[1]==='boolean') ||
+                typeof s.pam!=='string' || typeof s.login!=='boolean')return 'unavailable';
+            const found=[...s.environment].sort();
+            const wanted=[...expected].sort();
+            return found.length===wanted.length && found.every((v,i)=>v===wanted[i]) &&
+              // systemd 255 exposes its unset tristate as false. The generated unit leaves the setting unspecified.
+              !s.passed.length && !s.files.length && !s.pam && !s.login && !s.unset.length && !s.dropIns.length
+              ? 'verified' : 'mismatch';
+          }
+
+          // The collector keeps records in memory. Overlap can identify a candidate, never prove causation.
+          export function correlateFirstEnvironment({before,after,observed,unexpected,sources}) {
+            const same=(a,b)=>a && b && a.pid===b.pid && a.unit===b.unit &&
+              a.invocation===b.invocation && a.start===b.start && a.boot===b.boot;
+            if(!same(before,after) || !same(before,observed) || !Number.isSafeInteger(before.pid) || before.pid<=0 ||
+                !units.has(before.unit) || ![before.invocation,before.start,before.boot].every(v=>typeof v==='string' && v) ||
+                !Array.isArray(unexpected) || unexpected.length===0 || !unexpected.every(v=>typeof v==='string') ||
+                !sources || !sourceNames.every(k=>sources[k] instanceof Set &&
+                  [...sources[k]].every(v=>typeof v==='string')))return 'unavailable';
+            let overlap=0;
+            for(const entry of unexpected){
+              let matches=0, source=0;
+              for(const [index,key] of sourceNames.entries())if(sources[key].has(entry)){matches++;source=index;}
+              if(matches>1)return 'multiple';
+              if(!matches)return 'insufficient';
+              overlap|=1<<source;
+            }
+            if((overlap & (overlap-1))!==0)return 'multiple';
+            return 'candidate';
+          }
+          APC_UNIT
           cat >"$work/check.mjs" <<'APC_CHECK'
           import assert from 'node:assert/strict';
           import {spawn,spawnSync} from 'node:child_process';
@@ -525,10 +736,11 @@ jobs:
           import {connect} from 'node:net';
           import {join} from 'node:path';
           import {answer,managed,mock,stream} from './mock.mjs';
+          import {effectiveUnit,observeUnit} from './unit-observation.mjs';
 
           // Reports counts and fixed words only. Every credential here is synthetic.
-          const probes={"clean":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-probe","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=ReadOnlyPaths=-+/proc/pressure/memory","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=skip","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--property=BindReadOnlyPaths=/usr/bin/bash:/bin/bash","--property=BindReadOnlyPaths=/usr/bin/timeout:/bin/timeout","--property=BindReadOnlyPaths=/opt/apc/probe.sh:/probe.sh","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","/bin/sh","-c","IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec \"$@\"","sh","/bin/bash","/probe.sh"],"credential":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-probe","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=ReadOnlyPaths=-+/proc/pressure/memory","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=skip","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--property=BindReadOnlyPaths=/usr/bin/bash:/bin/bash","--property=BindReadOnlyPaths=/usr/bin/timeout:/bin/timeout","--property=BindReadOnlyPaths=/opt/apc/probe.sh:/probe.sh","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","--setenv=GITHUB_TOKEN=apc-canary","/bin/sh","-c","IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec \"$@\"","sh","/bin/bash","/probe.sh"],"file":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-probe","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=ReadOnlyPaths=-+/proc/pressure/memory","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=skip","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--property=BindReadOnlyPaths=/usr/bin/bash:/bin/bash","--property=BindReadOnlyPaths=/usr/bin/timeout:/bin/timeout","--property=BindReadOnlyPaths=/opt/apc/probe.sh:/probe.sh","--property=BindReadOnlyPaths=/opt/apc/canary:/work/.git-credentials","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","/bin/sh","-c","IFS= read -r CLAUDE_CODE_OAUTH_TOKEN && export CLAUDE_CODE_OAUTH_TOKEN && exec \"$@\"","sh","/bin/bash","/probe.sh"]};
-          const names=new Set(["CLAUDE_CODE_OAUTH_TOKEN","HOME","CLAUDE_CONFIG_DIR","TMPDIR","PATH","HTTPS_PROXY","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","DISABLE_AUTOUPDATER","DISABLE_UPDATES","DISABLE_TELEMETRY","DISABLE_ERROR_REPORTING","DISABLE_FEEDBACK_COMMAND","CLAUDE_CODE_MAX_RETRIES","CLAUDE_CODE_MAX_OUTPUT_TOKENS","CLAUDE_CODE_DISABLE_AUTO_MEMORY","CLAUDE_CODE_DISABLE_CLAUDE_MDS","CLAUDE_CODE_DISABLE_BACKGROUND_TASKS","MAX_THINKING_TOKENS","CLAUDE_CODE_CERT_STORE","LANG","USER","LOGNAME","SHELL","INVOCATION_ID","JOURNAL_STREAM","SYSTEMD_EXEC_PID","PWD","OLDPWD","SHLVL","_","NODE_EXTRA_CA_CERTS"]);
+          const probes={"clean":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-probe","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=ReadOnlyPaths=-+/proc/pressure/memory","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=skip","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--property=BindReadOnlyPaths=/usr/bin/bash:/bin/bash","--property=BindReadOnlyPaths=/usr/bin/timeout:/bin/timeout","--property=BindReadOnlyPaths=/opt/apc/probe.sh:/probe.sh","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","/bin/apc-first-exec","probe","loopback"],"credential":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-probe","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=ReadOnlyPaths=-+/proc/pressure/memory","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=skip","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--property=BindReadOnlyPaths=/usr/bin/bash:/bin/bash","--property=BindReadOnlyPaths=/usr/bin/timeout:/bin/timeout","--property=BindReadOnlyPaths=/opt/apc/probe.sh:/probe.sh","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","--setenv=GITHUB_TOKEN=apc-canary","/bin/apc-first-exec","probe","loopback"],"file":["sudo","--non-interactive","systemd-run","--quiet","--pipe","--wait","--collect","--expand-environment=no","--unit=apc-probe","--property=RootDirectory=/opt/apc/root","--property=MountAPIVFS=yes","--property=ProtectSystem=strict","--property=PrivateDevices=yes","--property=PrivateIPC=yes","--property=ProtectProc=invisible","--property=BindReadOnlyPaths=/usr/lib/x86_64-linux-gnu:/lib/x86_64-linux-gnu","--property=BindReadOnlyPaths=/usr/lib64:/lib64","--property=TemporaryFileSystem=/home/apc:mode=0700,uid=48123,gid=48123,size=64M","--property=TemporaryFileSystem=/work:mode=0700,uid=48123,gid=48123,size=1M","--property=TemporaryFileSystem=/tmp:mode=0700,uid=48123,gid=48123,size=64M","--property=User=48123","--property=Group=48123","--property=WorkingDirectory=/work","--property=UMask=0077","--property=NoNewPrivileges=yes","--property=CapabilityBoundingSet=","--property=AmbientCapabilities=","--property=RestrictSUIDSGID=yes","--property=RestrictNamespaces=yes","--property=LockPersonality=yes","--property=KeyringMode=private","--property=ProtectKernelTunables=yes","--property=ProtectKernelModules=yes","--property=ProtectKernelLogs=yes","--property=ProtectControlGroups=yes","--property=ProtectClock=yes","--property=ProtectHostname=yes","--property=IPAddressDeny=any","--property=IPAddressAllow=127.0.0.1","--property=RestrictAddressFamilies=AF_INET AF_UNIX","--property=ReadOnlyPaths=-+/proc/pressure/memory","--property=TasksMax=128","--property=MemoryMax=2G","--property=LimitCORE=0","--property=MemoryPressureWatch=skip","--property=RuntimeMaxSec=50","--property=TimeoutStopSec=1","--property=KillMode=control-group","--property=SendSIGKILL=yes","--property=BindReadOnlyPaths=/usr/bin/bash:/bin/bash","--property=BindReadOnlyPaths=/usr/bin/timeout:/bin/timeout","--property=BindReadOnlyPaths=/opt/apc/probe.sh:/probe.sh","--property=BindReadOnlyPaths=/opt/apc/canary:/work/.git-credentials","--setenv=HOME=/home/apc","--setenv=CLAUDE_CONFIG_DIR=/home/apc/.claude","--setenv=TMPDIR=/tmp","--setenv=PATH=/nonexistent","--setenv=HTTPS_PROXY=http://127.0.0.1:8118","--setenv=CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1","--setenv=DISABLE_AUTOUPDATER=1","--setenv=DISABLE_UPDATES=1","--setenv=DISABLE_TELEMETRY=1","--setenv=DISABLE_ERROR_REPORTING=1","--setenv=DISABLE_FEEDBACK_COMMAND=1","--setenv=CLAUDE_CODE_MAX_RETRIES=0","--setenv=CLAUDE_CODE_MAX_OUTPUT_TOKENS=256","--setenv=CLAUDE_CODE_DISABLE_AUTO_MEMORY=1","--setenv=CLAUDE_CODE_DISABLE_CLAUDE_MDS=1","--setenv=CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1","--setenv=MAX_THINKING_TOKENS=0","--setenv=CLAUDE_CODE_CERT_STORE=bundled","--setenv=LANG=C.UTF-8","--setenv=NODE_EXTRA_CA_CERTS=/ca.pem","/bin/apc-first-exec","probe","loopback"]};
+          const approvedEnvironment={"HOME":"/home/apc","CLAUDE_CONFIG_DIR":"/home/apc/.claude","TMPDIR":"/tmp","PATH":"/nonexistent","HTTPS_PROXY":"http://127.0.0.1:8118","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC":"1","DISABLE_AUTOUPDATER":"1","DISABLE_UPDATES":"1","DISABLE_TELEMETRY":"1","DISABLE_ERROR_REPORTING":"1","DISABLE_FEEDBACK_COMMAND":"1","CLAUDE_CODE_MAX_RETRIES":"0","CLAUDE_CODE_MAX_OUTPUT_TOKENS":"256","CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1","CLAUDE_CODE_DISABLE_CLAUDE_MDS":"1","CLAUDE_CODE_DISABLE_BACKGROUND_TASKS":"1","MAX_THINKING_TOKENS":"0","CLAUDE_CODE_CERT_STORE":"bundled","LANG":"C.UTF-8","NODE_EXTRA_CA_CERTS":"/ca.pem"};
           const token='sk-ant-oat01-synthetic-canary';
           const here=import.meta.dirname;
           let stage='mock start';
@@ -536,42 +748,80 @@ jobs:
             console.log(JSON.stringify({check:'failed',stage}));
             process.exit(1);
           });
-          const root=(...command)=>spawnSync('sudo',['--non-interactive',...command],{encoding:'utf8'});
+          const root=(...command)=>spawnSync('sudo',['--non-interactive',...command],{encoding:'utf8',timeout:3000,maxBuffer:262144,env:{PATH:process.env.PATH}});
           const report=(name,data={})=>console.log(JSON.stringify({check:name,...data}));
           const environmentDiagnostic=/^APC boundary_environment_(?:mixed|unclassified)_(?:initial|later|both|unavailable)_[0-9a-f]{3}$/;
           const fixed=text=>/^(?:|ok|APC [a-z_]+|digit=[0-9])$/.test(text) || environmentDiagnostic.test(text)?text:'unreadable';
           const logCodes=new Set(['','ok',
+            ...['mode','environment_800','environment_invalid','input','exec','unit_unverified'].map(code=>'APC boundary_first_'+code),
             ...['root','config','home','work','tmp','run','run_systemd'].map(code=>'APC boundary_files_'+code),
             ...['environment','environment_pressure','environment_pressure_sentinel','environment_locale','environment_terminal',
               'environment_shell','environment_manager','environment_runner'].map(code=>'APC boundary_'+code),
             ...['subscription_token','settings_unknown','settings_managed','model_timeout','model_exit','model_output','model_egress',
               'model_surface','model_overage','model_refused','model_wrapper','cancelled'].map(code=>'APC '+code)]);
           const printable=text=>logCodes.has(text) || /^digit=[0-9]$/.test(text) || environmentDiagnostic.test(text)?text:'unreadable';
-          const pids=unit=>root('cat',`/sys/fs/cgroup/system.slice/${unit}.service/cgroup.procs`).stdout.trim().split('\n').filter(Boolean);
+          const pids=(unit,observing=false)=>{
+            const read=root('cat',`/sys/fs/cgroup/system.slice/${unit}.service/cgroup.procs`);
+            if(observing)assert(read.status===0 && !read.error);
+            return read.stdout.trim().split('\n').filter(Boolean);
+          };
           const left=()=>pids('apc-settings').length+pids('apc-model').length;
           // The service manager's own record of how often a unit ran, whatever the wrapper says about it.
           const starts=unit=>root('journalctl','--sync') && root('journalctl','--quiet','--output=cat',`--unit=${unit}.service`,'--grep=^Started ').stdout.split('\n').filter(line=>line.startsWith('Started ')).length;
+          const sameInvocation=(before,after)=>before.pid===after.pid && before.invocation===after.invocation;
+          function processObjects(pid,executable) {
+            assert(/^[1-9][0-9]*$/.test(pid));
+            const proc=`/proc/${pid}`;
+            const read=root('cat',proc+'/stat');
+            assert(read.status===0 && !read.error && read.stdout.startsWith(pid+' ('));
+            // The process name may contain spaces or parentheses. starttime is field 22.
+            const end=read.stdout.lastIndexOf(') ');
+            assert(end>=String(pid).length+2);
+            const fields=read.stdout.slice(end+2).split(' ');
+            const start=fields[19];
+            assert(/^[RSDTtKWPI]$/.test(fields[0]) && /^[1-9][0-9]*$/.test(start));
+            // Follow procfs links to the objects, independent of the mount namespace's path rendering.
+            const stat=root('stat','-Lc','%d:%i','--',proc,proc+'/root','/opt/apc/root',
+              proc+'/exe','/opt/apc/root'+executable);
+            assert(stat.status===0 && !stat.error && /^(?:[0-9]+:[1-9][0-9]*\n){5}$/.test(stat.stdout));
+            const [processId,actualRoot,expectedRoot,actualExe,expectedExe]=stat.stdout.split('\n');
+            return {identity:[start,processId,actualRoot,expectedRoot,actualExe,expectedExe].join(' '),
+              rootMatches:actualRoot===expectedRoot,exeMatches:actualExe===expectedExe};
+          }
           function inspect(unit,when) {
-            const found=pids(unit);
+            const found=pids(unit,true);
             if(!found.length)report('inside',{unit,when,processes:0});
             assert(found.length>0);
-            let unexpected=0, github=0;
+            const before=observeUnit(root,unit);
+            assert(found.includes(String(before.identity.pid)));
+            assert(effectiveUnit(before,Object.entries(approvedEnvironment).map(([name,value])=>name+'='+value))==='verified');
+            let unexpected=0, github=0, programs=0;
+            const objects=new Map();
             for(const pid of found){
-              const env=root('cat',`/proc/${pid}/environ`).stdout.split('\0').filter(Boolean);
-              unexpected+=env.filter(e=>!names.has(e.split('=')[0])).length;
+              const current=processObjects(pid,'/claude');
+              if(!current.rootMatches)report('inside',{unit,when,rootMismatch:1});
+              assert(current.rootMatches);
+              programs+=Number(!current.exeMatches);
+              objects.set(pid,current.identity);
+              const read=root('cat',`/proc/${pid}/environ`);
+              assert(read.status===0 && !read.error && read.stdout.endsWith('\0'));
+              const env=read.stdout.slice(0,-1).split('\0');
+              const expected=new Set([...Object.entries(approvedEnvironment).map(([name,value])=>name+'='+value),
+                'CLAUDE_CODE_OAUTH_TOKEN='+token]);
+              unexpected+=env.filter(entry=>!expected.delete(entry)).length+expected.size;
               github+=env.filter(e=>/^(?:GITHUB_|GH_|ACTIONS_|RUNNER_|GIT_)|gh[pousr]_|github_pat_/.test(e)).length;
-              const processRoot=root('readlink',`/proc/${pid}/root`).stdout.trim();
-              if(processRoot!=='/opt/apc/root')report('inside',{unit,when,rootMismatch:1});
-              assert.equal(processRoot,'/opt/apc/root');
             }
             const files=root('find',`/proc/${found[0]}/root/home`,`/proc/${found[0]}/root/work`,`/proc/${found[0]}/root/tmp`,'-type','f').stdout.split('\n').filter(Boolean);
             const git=files.filter(f=>/\.git(?:config|-credentials)?(?:\/|$)|\/gh\/|\.netrc$/.test(f)).length;
             const planted=files.filter(f=>f.endsWith('/canary')).length;
             const held=files.filter(f=>root('grep','--quiet','--fixed-strings',token,f).status===0).length;
-            const programs=found.filter(pid=>!/\/claude$/.test(root('readlink',`/proc/${pid}/exe`).stdout.trim())).length;
             // An open connection to anything but the proxy, or a named socket of another program.
             const sockets=root('ss','--no-header','--tcp','--unix','--numeric','--processes').stdout.split('\n').filter(line=>found.some(pid=>line.includes(`pid=${pid},`)))
               .filter(line=>line.startsWith('tcp')?!line.includes(' 127.0.0.1:8118 '):/\s[/@]/.test(line)).length;
+            const after=observeUnit(root,unit);
+            assert(sameInvocation(before.identity,after.identity));
+            assert(JSON.stringify(pids(unit,true).sort())===JSON.stringify([...found].sort()));
+            for(const [pid,identity] of objects)assert(processObjects(pid,'/claude').identity===identity);
             report('inside',{unit,when,processes:found.length,unexpected,github,git,planted,held,programs,sockets});
             assert.deepEqual([unexpected,github,git,planted,held,programs,sockets],[0,0,0,0,0,0,0]);
           }
@@ -596,14 +846,53 @@ jobs:
           assert.equal(root('install','-m','644',join(here,'ca.pem'),'/opt/apc/root/ca.pem').status,0);
           stage='install mock canary';
           assert.equal(root('install','-m','644',join(here,'canary'),'/opt/apc/canary').status,0);
-          const probe=name=>new Promise(done=>{
-            const child=spawn(probes[name][0],probes[name].slice(1),{stdio:['pipe','pipe','pipe']});
-            let text='';
-            for(const s of [child.stdout,child.stderr])s.on('data',d=>text+=d);
-            child.on('close',status=>done({result:fixed(text.trim()),status:status??-1}));
+          const probe=async name=>{
+            const command=probes[name];
+            const child=spawn(command[0],command.slice(1),{stdio:['pipe','pipe','pipe'],env:{PATH:process.env.PATH}});
+            let text='', oversized=false;
+            for(const s of [child.stdout,child.stderr])s.on('data',d=>{
+              if(text.length+d.length>512)oversized=true;
+              else if(!oversized)text+=d;
+            });
+            child.stdin.on('error',()=>{});
+            let closed=false;
+            const finish=new Promise(done=>child.on('close',status=>{
+              closed=true;
+              done({result:oversized?'unreadable':fixed(text.trim()),status:status??-1});
+            }));
+            if(name==='clean'){
+              const expected=command.filter(arg=>arg.startsWith('--setenv=')).map(arg=>arg.slice('--setenv='.length));
+              let audit='unavailable';
+              for(let attempt=0;attempt<10 && !closed;attempt++){
+                let observed;
+                try { observed=observeUnit(root,'apc-probe'); } catch {
+                  await new Promise(done=>setTimeout(done,100));
+                  continue;
+                }
+                try {
+                  const {pid}=observed.identity;
+                  const initial=processObjects(pid,'/bin/apc-first-exec');
+                  const checked=observeUnit(root,'apc-probe');
+                  if(initial.rootMatches && initial.exeMatches && sameInvocation(observed.identity,checked.identity) &&
+                      processObjects(pid,'/bin/apc-first-exec').identity===initial.identity){
+                    audit=effectiveUnit(checked,expected);
+                  }
+                } catch {}
+                break;
+              }
+              report('unit_environment',{result:audit});
+              if(audit!=='verified'){
+                child.stdin.end();
+                const failure=await finish;
+                if(failure.result==='APC boundary_first_environment_800' ||
+                    failure.result==='APC boundary_first_environment_invalid')return failure;
+                return {result:'APC boundary_first_unit_unverified',status:1};
+              }
+            }
             child.stdin.end('apc-probe\n');
-          });
-          for(const [name,expected] of [['clean','ok'],['credential','APC boundary_environment_runner'],['file','APC boundary_files_work']]){
+            return finish;
+          };
+          for(const [name,expected] of [['clean','ok'],['credential','APC boundary_first_environment_800'],['file','APC boundary_files_work']]){
             stage='probe '+name;
             const {result,status}=await probe(name);
             report('probe',{name,result:printable(result),status,outside:m.seen.outside.length});
