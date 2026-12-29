@@ -1,0 +1,754 @@
+name: APC one-shot environment comparison
+on: workflow_dispatch
+permissions: {}
+concurrency:
+  group: apc-environment-differential
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1
+      && github.repository == 'digdagdac/agentpeerchat-pr-sandbox' && github.event.repository.id == 1512495837
+      && toJSON(github.event.repository.private) == 'false' && github.ref == 'refs/heads/main'
+      && github.workflow_ref == 'digdagdac/agentpeerchat-pr-sandbox/.github/workflows/apc-environment-differential.yml@refs/heads/main' && github.sha == github.workflow_sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Compare one isolated unit in this VM
+        shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+        env:
+          BASH_ENV: /dev/null
+        run: |
+          set +x
+          ulimit -c 0
+          unavailable() { printf "%s\n" "APC aba_unavailable"; exit 1; }
+          for directory in / /usr /usr/bin; do
+            [[ -d "$directory" && ! -L "$directory" ]] || unavailable
+            read -r owner mode < <(/usr/bin/stat -c "%u %a" -- "$directory") || unavailable
+            [[ $owner == 0 && $mode =~ ^[0-7]{3,4}$ ]] && (( (8#$mode & 022) == 0 )) || unavailable
+          done
+          [[ -f /usr/bin/python3.12 && ! -L /usr/bin/python3.12 ]] || unavailable
+          [[ $(/usr/bin/stat -c "%u:%g:%a" -- /usr/bin/python3.12) == 0:0:755 ]] || unavailable
+          /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C /usr/bin/python3.12 -I -S -B 2>/dev/null <<'APC_ABA'
+          import base64
+          from collections import namedtuple
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import secrets
+          import selectors
+          import stat
+          import subprocess
+          import sys
+          import time
+
+          UNIT = "apc-probe.service"
+          PREFIX = "/org/freedesktop/systemd1"
+          BUS = "org.freedesktop.systemd1"
+          OBJECT = PREFIX + "/unit/apc_2dprobe_2eservice"
+          FRAGMENT = Path("/run/systemd/transient") / UNIT
+          CGROUP = Path("/sys/fs/cgroup/system.slice") / UNIT
+          BASE = Path("/opt/apc")
+          ROOT = BASE / "root"
+          ELF = ROOT / "bin/apc-first-exec"
+          LAUNCHER = BASE / "launch-differential.py"
+          PYTHON = "/usr/bin/python3.12"
+          ELF_SHA = "494fdafd13819ee1e5573b39a4d70dd555502d36fbb59c5d527f1888f4a84526"
+          LOCAL = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"}
+          FRAMES = {
+              b"APC boundary_first_environment_800\n": "800",
+              b"APC boundary_first_diagnostic_no_repro\n": "no_repro",
+          }
+          Result = namedtuple("Result", "status stdout stderr")
+          Invocation = namedtuple("Invocation", "path octets")
+          Ended = namedtuple("Ended", "invocation pid start end")
+
+
+          class Unavailable(Exception):
+              pass
+
+
+          class CleanupUnavailable(Unavailable):
+              pass
+
+
+          def require(ok):
+              if not ok:
+                  raise Unavailable()
+
+
+          def run(*argv, timeout=2, data=None, discard_stdout=False):
+              deadline = time.monotonic() + timeout
+              child = subprocess.Popen(
+                  argv, env=LOCAL, cwd="/", stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
+                  stdout=subprocess.DEVNULL if discard_stdout else subprocess.PIPE, stderr=subprocess.PIPE,
+              )
+              collected = {"stdout": bytearray(), "stderr": bytearray()}
+              try:
+                  with selectors.DefaultSelector() as streams:
+                      if child.stdout:
+                          streams.register(child.stdout, selectors.EVENT_READ, "stdout")
+                      streams.register(child.stderr, selectors.EVENT_READ, "stderr")
+                      if child.stdin:
+                          streams.register(child.stdin, selectors.EVENT_WRITE, "stdin")
+                      pending = memoryview(data or b"")
+                      while streams.get_map():
+                          remaining = deadline - time.monotonic()
+                          require(remaining > 0)
+                          for key, _ in streams.select(remaining):
+                              if key.data == "stdin":
+                                  if pending:
+                                      pending = pending[os.write(key.fd, pending[:4096]):]
+                                  if not pending:
+                                      streams.unregister(key.fileobj)
+                                      key.fileobj.close()
+                              else:
+                                  target = collected[key.data]
+                                  chunk = os.read(key.fd, 4097 - len(target))
+                                  target.extend(chunk)
+                                  require(len(target) <= 4096)
+                                  if not chunk:
+                                      streams.unregister(key.fileobj)
+                  status = child.wait(timeout=max(0, deadline - time.monotonic()))
+                  return Result(status, bytes(collected["stdout"]), bytes(collected["stderr"]))
+              finally:
+                  if child.poll() is None:
+                      child.kill()
+                      child.wait(timeout=2)
+                  for stream in (child.stdin, child.stdout, child.stderr):
+                      if stream:
+                          stream.close()
+
+
+          def sudo(*argv, **options):
+              return run("/usr/bin/sudo", "--non-interactive", "--", *argv, **options)
+
+
+          def checked(result):
+              require(result.status == 0)
+              return result.stdout
+
+
+          def privileged(*argv):
+              return checked(sudo(*argv, timeout=4))
+
+
+          def absent(path):
+              try:
+                  path.lstat()
+                  return False
+              except FileNotFoundError:
+                  return True
+
+
+          def decode(reply, kind):
+              require(not reply.stderr)
+              value = json.loads(checked(reply))
+              require(type(value) is dict and value.get("type") == kind and "data" in value)
+              return value["data"]
+
+
+          class Systemd:
+              def __init__(self, capture=run, control=None, missing=absent, pause=time.sleep):
+                  self.capture = capture
+                  self.control = control
+                  self.missing = missing
+                  self.pause = pause
+
+              def query(self, *args):
+                  return self.capture("/usr/bin/busctl", "--system", "--no-pager", "--timeout=1s",
+                                      "--json=short", *args)
+
+              def property(self, path, iface, name, kind):
+                  return decode(self.query("get-property", BUS, path, BUS + "." + iface, name), kind)
+
+              def named(self):
+                  return self.query("call", BUS, PREFIX, BUS + ".Manager", "GetUnit", "s", UNIT)
+
+              def gone(self):
+                  reply = self.named()
+                  if reply == Result(1, b"", b"Call failed: Unit apc-probe.service not loaded.\n"):
+                      return self.missing(FRAGMENT) and self.missing(CGROUP)
+                  require(decode(reply, "o") == [OBJECT])
+                  return False
+
+              def owned(self, owner):
+                  require(decode(self.named(), "o") == [OBJECT] and
+                          self.property(OBJECT, "Unit", "Description", "s") == "APC isolated environment differential" and
+                          self.property(OBJECT, "Unit", "Transient", "b") is True and
+                          self.property(OBJECT, "Unit", "FragmentPath", "s") == str(FRAGMENT))
+                  octets = self.property(OBJECT, "Unit", "InvocationID", "ay")
+                  require(type(octets) is list and len(octets) == 16 and any(octets) and
+                          all(type(value) is int and 0 <= value <= 255 for value in octets))
+                  invocation = bytes(octets).hex()
+                  label = f"_{ord(invocation[0]):02x}{invocation[1:]}" if invocation[0].isdigit() else invocation
+                  path = PREFIX + "/unit/" + label
+                  reply = self.query("call", BUS, PREFIX, BUS + ".Manager", "GetUnitByInvocationID",
+                                     "ay", "16", *map(str, octets))
+                  require(decode(reply, "o") == [path])
+                  for candidate in (OBJECT, path):
+                      require(self.property(candidate, "Unit", "Id", "s") == UNIT and
+                              self.property(candidate, "Unit", "Documentation", "as") == [owner] and
+                              self.property(candidate, "Unit", "InvocationID", "ay") == octets)
+                  return Invocation(path, tuple(octets))
+
+              def ended(self, invocation):
+                  def property_(iface, name, kind):
+                      return self.property(invocation.path, iface, name, kind)
+                  pid = property_("Service", "ExecMainPID", "u")
+                  start = property_("Service", "ExecMainStartTimestampMonotonic", "t")
+                  end = property_("Service", "ExecMainExitTimestampMonotonic", "t")
+                  require(all(type(value) is int for value in (pid, start, end)) and
+                          pid > 0 and 0 < start <= end and property_("Service", "MainPID", "u") == 0 and
+                          property_("Unit", "ActiveState", "s") == "failed" and
+                          property_("Service", "Result", "s") == "exit-code" and
+                          property_("Service", "ExecMainCode", "i") == 1 and
+                          property_("Service", "ExecMainStatus", "i") == 1 and
+                          property_("Service", "Slice", "s") == "system.slice" and
+                          (self.missing(CGROUP) or b"populated 0" in (CGROUP / "cgroup.events").read_bytes().splitlines()))
+                  return Ended(invocation, pid, start, end)
+
+              def policy(self, invocation, names):
+                  checks = (
+                      ("Unit", "DropInPaths", "as", []),
+                      ("Service", "PassEnvironment", "as", []),
+                      ("Service", "EnvironmentFiles", "a(sb)", []),
+                      ("Service", "PAMName", "s", ""),
+                      ("Service", "SetLoginEnvironment", "b", False),
+                      ("Service", "RootDirectory", "s", str(ROOT)),
+                      ("Service", "User", "s", "48123"),
+                      ("Service", "Group", "s", "48123"),
+                      ("Service", "NoNewPrivileges", "b", True),
+                      ("Service", "ProtectSystem", "s", "strict"),
+                      ("Service", "PrivateDevices", "b", True),
+                      ("Service", "MemoryPressureWatch", "s", "skip"),
+                      ("Service", "RuntimeMaxUSec", "t", 50_000_000),
+                      ("Service", "LimitCORE", "t", 0),
+                      ("Service", "Restart", "s", "no"),
+                  )
+                  for iface, name, kind, value in checks:
+                      actual = self.property(invocation.path, iface, name, kind)
+                      require(type(actual) is type(value) and actual == value)
+                  unset = self.property(invocation.path, "Service", "UnsetEnvironment", "as")
+                  require(type(unset) is list and all(type(value) is str for value in unset) and sorted(unset) == sorted(names))
+
+              def release(self, owner, expected):
+                  if self.gone():
+                      return
+                  require(expected is not None)
+                  invocation = self.owned(owner)
+                  require(invocation == expected)
+                  state = self.property(invocation.path, "Unit", "ActiveState", "s")
+                  if state != "failed":
+                      self.control("S", invocation)
+                      for _ in range(10):
+                          if self.gone():
+                              return
+                          require(self.owned(owner) == invocation)
+                          if self.property(invocation.path, "Unit", "ActiveState", "s") == "failed":
+                              break
+                          self.pause(0.1)
+                      else:
+                          raise Unavailable()
+                  require(self.owned(owner) == invocation)
+                  self.control("R", invocation)
+                  for _ in range(10):
+                      if self.gone():
+                          return
+                      self.pause(0.1)
+                  raise Unavailable()
+
+
+          def compare(results):
+              before, treatment, after = results
+              if before != after:
+                  return "inconsistent"
+              if before == "no_repro":
+                  return "no_repro" if treatment == "no_repro" else "inconsistent"
+              return "pair_effect" if treatment == "no_repro" else "persistent_800"
+
+
+          def sequence(bus, launch, installation, boot, manager, pair, owner):
+              boot_id, version = boot(), manager()
+              results, seen = [], set()
+              previous_end = 0
+              for arm in ("A", "B", "A"):
+                  require(boot() == boot_id and manager() == version and bus.gone())
+                  installation()
+                  invocation = None
+                  try:
+                      frame = launch(arm)
+                      invocation = bus.owned(owner)
+                      before = bus.ended(invocation)
+                      bus.policy(invocation, pair if arm == "B" else [])
+                      after = bus.ended(invocation)
+                      require(bus.owned(owner) == invocation and before == after and invocation not in seen and
+                              after.start > previous_end and boot() == boot_id)
+                      installation()
+                      result = FRAMES.get(frame.stderr)
+                      require(frame.status == 1 and frame.stdout == b"" and result)
+                      seen.add(invocation)
+                      previous_end = after.end
+                  finally:
+                      try:
+                          bus.release(owner, invocation)
+                      except Exception:
+                          raise CleanupUnavailable() from None
+                  require(boot() == boot_id and manager() == version and bus.gone())
+                  results.append(result)
+              return compare(results), results
+
+
+          def stat_identity(info):
+              return info.st_dev, info.st_ino
+
+
+          def trusted(info):
+              return info.st_uid == 0 and not info.st_mode & 0o022
+
+
+          def trusted_dir(path):
+              info = path.lstat()
+              return stat.S_ISDIR(info.st_mode) and trusted(info)
+
+
+          def trusted_python():
+              return all(trusted_dir(Path(part)) for part in ("/", "/usr", "/usr/bin")) and trusted_executable(Path(PYTHON))
+
+
+          def trusted_executable(path):
+              info = path.lstat()
+              return stat.S_ISREG(info.st_mode) and trusted(info) and info.st_gid == 0 and stat.S_IMODE(info.st_mode) == 0o755
+
+
+          def fixed_identity():
+              require(checked(run("/usr/bin/id", "-u", "apc")) == b"48123\n" and
+                      checked(run("/usr/bin/id", "-G", "apc")) == b"48123\n")
+
+
+          def accounts_absent():
+              for database in ("passwd", "group"):
+                  for key in ("apc", "48123"):
+                      require(run("/usr/bin/getent", database, key) == Result(2, b"", b""))
+
+
+          def install(image, launcher, owned):
+              require(trusted_dir(BASE.parent) and absent(BASE))
+              accounts_absent()
+              privileged("/usr/bin/mkdir", "-m", "0755", "--", BASE)
+              owned["base"] = stat_identity(BASE.lstat())
+              privileged("/usr/sbin/groupadd", "--system", "--gid", "48123", "apc")
+              owned["group"] = True
+              privileged("/usr/sbin/useradd", "--system", "--uid", "48123", "--gid", "48123", "--home-dir",
+                         "/nonexistent", "--no-create-home", "--shell", "/usr/sbin/nologin", "--no-user-group",
+                         "--no-log-init", "apc")
+              owned["user"] = True
+              fixed_identity()
+              privileged("/usr/bin/install", "-d", "-m", "0755", *(ROOT / entry for entry in (
+                  "bin", "etc", "home/apc", "lib/x86_64-linux-gnu", "lib64", "work", "tmp", "proc", "sys", "dev", "run",
+              )))
+              privileged("/usr/bin/touch", ROOT / "bin/bash", ROOT / "bin/timeout", ROOT / "probe.sh", BASE / "probe.sh")
+              for path, data in ((ROOT / "etc/passwd", b"apc:x:48123:48123::/home/apc:/nonexistent\n"),
+                                 (ELF, image), (LAUNCHER, launcher)):
+                  checked(sudo("/usr/bin/tee", path, data=data, discard_stdout=True, timeout=4))
+              privileged("/usr/bin/chmod", "0555", "--", ELF)
+              privileged("/usr/bin/chmod", "0444", "--", LAUNCHER)
+
+
+          def digest(data):
+              return hashlib.sha256(data).hexdigest()
+
+
+          def installation(launcher_sha, expected=None):
+              require(trusted_python() and all(trusted_dir(path) for path in (BASE.parent, BASE, ROOT, ROOT / "bin")))
+              identities = [stat_identity(Path(PYTHON).lstat())]
+              for path, mode, sha in ((ELF, 0o555, ELF_SHA), (LAUNCHER, 0o444, launcher_sha)):
+                  info = path.lstat()
+                  require(stat.S_ISREG(info.st_mode) and trusted(info) and info.st_gid == 0 and
+                          stat.S_IMODE(info.st_mode) == mode and digest(path.read_bytes()) == sha)
+                  identities.append(stat_identity(info))
+              require(expected is None or expected == identities)
+              return identities
+
+
+          def clean_install(owned):
+              if not owned:
+                  return
+              def group_entries():
+                  return run("/usr/bin/getent", "group", "apc")
+
+              group = rb"apc:[^:\n]*:48123:\n"
+              if owned.get("group"):
+                  require(re.fullmatch(group, checked(group_entries())))
+              if owned.get("user"):
+                  fixed_identity()
+                  privileged("/usr/sbin/userdel", "apc")
+              if owned.get("group"):
+                  result = group_entries()
+                  if result != Result(2, b"", b""):
+                      require(re.fullmatch(group, checked(result)))
+                      privileged("/usr/sbin/groupdel", "apc")
+              if "base" in owned:
+                  require(trusted_dir(BASE) and stat_identity(BASE.lstat()) == owned["base"])
+                  privileged("/usr/bin/rm", "-rf", "--one-file-system", "--preserve-root=all", "--", BASE)
+                  require(absent(BASE))
+              accounts_absent()
+
+
+          def boot():
+              value = Path("/proc/sys/kernel/random/boot_id").read_text(encoding="ascii").strip()
+              require(re.fullmatch(r"[a-f0-9-]{36}", value))
+              return value
+
+
+          def manager():
+              version = checked(run("/usr/bin/dpkg-query", "-W", "-f=${Version}", "systemd"))
+              require(re.fullmatch(rb"255\.4-1ubuntu8(?:\.\d+)?", version))
+              return version
+
+
+          def main(config):
+              owned = {}
+              nonce = secrets.token_hex(16)
+              owner = "https://apc.invalid/diagnostic/" + nonce
+              def launcher(verb, invocation=""):
+                  payload = (verb + nonce + invocation + "\n").encode("ascii")
+                  return sudo(PYTHON, "-I", "-S", "-B", LAUNCHER, data=payload, timeout=56 if verb in ("A", "B") else 5)
+
+              def control(verb, invocation):
+                  installation(launcher_sha, installed)
+                  checked(launcher(verb, bytes(invocation.octets).hex()))
+
+              bus = Systemd(control=control)
+              try:
+                  image = base64.b64decode(config["binary"], validate=True)
+                  launcher_bytes = base64.b64decode(config["launcher"], validate=True)
+                  require(sys.platform == "linux" and os.uname().machine == "x86_64" and os.getuid() != 0 and
+                          digest(image) == ELF_SHA and trusted_python() and bus.gone())
+                  manager()
+                  install(image, launcher_bytes, owned)
+                  launcher_sha = digest(launcher_bytes)
+                  installed = installation(launcher_sha)
+                  code, results = sequence(bus, launcher, lambda: installation(launcher_sha, installed),
+                                           boot, manager, config["pair"], owner)
+              except CleanupUnavailable:
+                  code, results = "cleanup_unavailable", []
+              except Exception:
+                  code, results = "unavailable", []
+              if owned:
+                  try:
+                      require(bus.gone())
+                      clean_install(owned)
+                  except Exception:
+                      return "cleanup_unavailable", []
+              return code, results
+
+          config = {
+              "pair": json.loads(base64.b64decode("WyJJbWFnZU9TIiwiSW1hZ2VWZXJzaW9uIl0=")),
+              "launcher": (
+                  "aW1wb3J0IGJhc2U2NApmcm9tIGNvbGxlY3Rpb25zIGltcG9ydCBuYW1lZHR1cGxlCmltcG9ydCBoYXNobGliCmltcG9ydCBq"
+                  "c29uCmltcG9ydCBvcwpmcm9tIHBhdGhsaWIgaW1wb3J0IFBhdGgKaW1wb3J0IHJlCmltcG9ydCBzZWNyZXRzCmltcG9ydCBz"
+                  "ZWxlY3RvcnMKaW1wb3J0IHN0YXQKaW1wb3J0IHN1YnByb2Nlc3MKaW1wb3J0IHN5cwppbXBvcnQgdGltZQoKVU5JVCA9ICJh"
+                  "cGMtcHJvYmUuc2VydmljZSIKUFJFRklYID0gIi9vcmcvZnJlZWRlc2t0b3Avc3lzdGVtZDEiCkJVUyA9ICJvcmcuZnJlZWRl"
+                  "c2t0b3Auc3lzdGVtZDEiCk9CSkVDVCA9IFBSRUZJWCArICIvdW5pdC9hcGNfMmRwcm9iZV8yZXNlcnZpY2UiCkZSQUdNRU5U"
+                  "ID0gUGF0aCgiL3J1bi9zeXN0ZW1kL3RyYW5zaWVudCIpIC8gVU5JVApDR1JPVVAgPSBQYXRoKCIvc3lzL2ZzL2Nncm91cC9z"
+                  "eXN0ZW0uc2xpY2UiKSAvIFVOSVQKQkFTRSA9IFBhdGgoIi9vcHQvYXBjIikKUk9PVCA9IEJBU0UgLyAicm9vdCIKRUxGID0g"
+                  "Uk9PVCAvICJiaW4vYXBjLWZpcnN0LWV4ZWMiCkxBVU5DSEVSID0gQkFTRSAvICJsYXVuY2gtZGlmZmVyZW50aWFsLnB5IgpQ"
+                  "WVRIT04gPSAiL3Vzci9iaW4vcHl0aG9uMy4xMiIKRUxGX1NIQSA9ICI0OTRmZGFmZDEzODE5ZWUxZTU1NzNiMzlhNGQ3MGRk"
+                  "NTU1NTAyZDM2ZmJiNTljNWQ1MjdmMTg4OGY0YTg0NTI2IgpMT0NBTCA9IHsiUEFUSCI6ICIvdXNyL3NiaW46L3Vzci9iaW46"
+                  "L3NiaW46L2JpbiIsICJMQ19BTEwiOiAiQyJ9CkZSQU1FUyA9IHsKICAgIGIiQVBDIGJvdW5kYXJ5X2ZpcnN0X2Vudmlyb25t"
+                  "ZW50XzgwMFxuIjogIjgwMCIsCiAgICBiIkFQQyBib3VuZGFyeV9maXJzdF9kaWFnbm9zdGljX25vX3JlcHJvXG4iOiAibm9f"
+                  "cmVwcm8iLAp9ClJlc3VsdCA9IG5hbWVkdHVwbGUoIlJlc3VsdCIsICJzdGF0dXMgc3Rkb3V0IHN0ZGVyciIpCkludm9jYXRp"
+                  "b24gPSBuYW1lZHR1cGxlKCJJbnZvY2F0aW9uIiwgInBhdGggb2N0ZXRzIikKRW5kZWQgPSBuYW1lZHR1cGxlKCJFbmRlZCIs"
+                  "ICJpbnZvY2F0aW9uIHBpZCBzdGFydCBlbmQiKQoKCmNsYXNzIFVuYXZhaWxhYmxlKEV4Y2VwdGlvbik6CiAgICBwYXNzCgoK"
+                  "Y2xhc3MgQ2xlYW51cFVuYXZhaWxhYmxlKFVuYXZhaWxhYmxlKToKICAgIHBhc3MKCgpkZWYgcmVxdWlyZShvayk6CiAgICBp"
+                  "ZiBub3Qgb2s6CiAgICAgICAgcmFpc2UgVW5hdmFpbGFibGUoKQoKCmRlZiBydW4oKmFyZ3YsIHRpbWVvdXQ9MiwgZGF0YT1O"
+                  "b25lLCBkaXNjYXJkX3N0ZG91dD1GYWxzZSk6CiAgICBkZWFkbGluZSA9IHRpbWUubW9ub3RvbmljKCkgKyB0aW1lb3V0CiAg"
+                  "ICBjaGlsZCA9IHN1YnByb2Nlc3MuUG9wZW4oCiAgICAgICAgYXJndiwgZW52PUxPQ0FMLCBjd2Q9Ii8iLCBzdGRpbj1zdWJw"
+                  "cm9jZXNzLlBJUEUgaWYgZGF0YSBpcyBub3QgTm9uZSBlbHNlIHN1YnByb2Nlc3MuREVWTlVMTCwKICAgICAgICBzdGRvdXQ9"
+                  "c3VicHJvY2Vzcy5ERVZOVUxMIGlmIGRpc2NhcmRfc3Rkb3V0IGVsc2Ugc3VicHJvY2Vzcy5QSVBFLCBzdGRlcnI9c3VicHJv"
+                  "Y2Vzcy5QSVBFLAogICAgKQogICAgY29sbGVjdGVkID0geyJzdGRvdXQiOiBieXRlYXJyYXkoKSwgInN0ZGVyciI6IGJ5dGVh"
+                  "cnJheSgpfQogICAgdHJ5OgogICAgICAgIHdpdGggc2VsZWN0b3JzLkRlZmF1bHRTZWxlY3RvcigpIGFzIHN0cmVhbXM6CiAg"
+                  "ICAgICAgICAgIGlmIGNoaWxkLnN0ZG91dDoKICAgICAgICAgICAgICAgIHN0cmVhbXMucmVnaXN0ZXIoY2hpbGQuc3Rkb3V0"
+                  "LCBzZWxlY3RvcnMuRVZFTlRfUkVBRCwgInN0ZG91dCIpCiAgICAgICAgICAgIHN0cmVhbXMucmVnaXN0ZXIoY2hpbGQuc3Rk"
+                  "ZXJyLCBzZWxlY3RvcnMuRVZFTlRfUkVBRCwgInN0ZGVyciIpCiAgICAgICAgICAgIGlmIGNoaWxkLnN0ZGluOgogICAgICAg"
+                  "ICAgICAgICAgc3RyZWFtcy5yZWdpc3RlcihjaGlsZC5zdGRpbiwgc2VsZWN0b3JzLkVWRU5UX1dSSVRFLCAic3RkaW4iKQog"
+                  "ICAgICAgICAgICBwZW5kaW5nID0gbWVtb3J5dmlldyhkYXRhIG9yIGIiIikKICAgICAgICAgICAgd2hpbGUgc3RyZWFtcy5n"
+                  "ZXRfbWFwKCk6CiAgICAgICAgICAgICAgICByZW1haW5pbmcgPSBkZWFkbGluZSAtIHRpbWUubW9ub3RvbmljKCkKICAgICAg"
+                  "ICAgICAgICAgIHJlcXVpcmUocmVtYWluaW5nID4gMCkKICAgICAgICAgICAgICAgIGZvciBrZXksIF8gaW4gc3RyZWFtcy5z"
+                  "ZWxlY3QocmVtYWluaW5nKToKICAgICAgICAgICAgICAgICAgICBpZiBrZXkuZGF0YSA9PSAic3RkaW4iOgogICAgICAgICAg"
+                  "ICAgICAgICAgICAgICBpZiBwZW5kaW5nOgogICAgICAgICAgICAgICAgICAgICAgICAgICAgcGVuZGluZyA9IHBlbmRpbmdb"
+                  "b3Mud3JpdGUoa2V5LmZkLCBwZW5kaW5nWzo0MDk2XSk6XQogICAgICAgICAgICAgICAgICAgICAgICBpZiBub3QgcGVuZGlu"
+                  "ZzoKICAgICAgICAgICAgICAgICAgICAgICAgICAgIHN0cmVhbXMudW5yZWdpc3RlcihrZXkuZmlsZW9iaikKICAgICAgICAg"
+                  "ICAgICAgICAgICAgICAgICAgIGtleS5maWxlb2JqLmNsb3NlKCkKICAgICAgICAgICAgICAgICAgICBlbHNlOgogICAgICAg"
+                  "ICAgICAgICAgICAgICAgICB0YXJnZXQgPSBjb2xsZWN0ZWRba2V5LmRhdGFdCiAgICAgICAgICAgICAgICAgICAgICAgIGNo"
+                  "dW5rID0gb3MucmVhZChrZXkuZmQsIDQwOTcgLSBsZW4odGFyZ2V0KSkKICAgICAgICAgICAgICAgICAgICAgICAgdGFyZ2V0"
+                  "LmV4dGVuZChjaHVuaykKICAgICAgICAgICAgICAgICAgICAgICAgcmVxdWlyZShsZW4odGFyZ2V0KSA8PSA0MDk2KQogICAg"
+                  "ICAgICAgICAgICAgICAgICAgICBpZiBub3QgY2h1bms6CiAgICAgICAgICAgICAgICAgICAgICAgICAgICBzdHJlYW1zLnVu"
+                  "cmVnaXN0ZXIoa2V5LmZpbGVvYmopCiAgICAgICAgc3RhdHVzID0gY2hpbGQud2FpdCh0aW1lb3V0PW1heCgwLCBkZWFkbGlu"
+                  "ZSAtIHRpbWUubW9ub3RvbmljKCkpKQogICAgICAgIHJldHVybiBSZXN1bHQoc3RhdHVzLCBieXRlcyhjb2xsZWN0ZWRbInN0"
+                  "ZG91dCJdKSwgYnl0ZXMoY29sbGVjdGVkWyJzdGRlcnIiXSkpCiAgICBmaW5hbGx5OgogICAgICAgIGlmIGNoaWxkLnBvbGwo"
+                  "KSBpcyBOb25lOgogICAgICAgICAgICBjaGlsZC5raWxsKCkKICAgICAgICAgICAgY2hpbGQud2FpdCh0aW1lb3V0PTIpCiAg"
+                  "ICAgICAgZm9yIHN0cmVhbSBpbiAoY2hpbGQuc3RkaW4sIGNoaWxkLnN0ZG91dCwgY2hpbGQuc3RkZXJyKToKICAgICAgICAg"
+                  "ICAgaWYgc3RyZWFtOgogICAgICAgICAgICAgICAgc3RyZWFtLmNsb3NlKCkKCgpkZWYgc3VkbygqYXJndiwgKipvcHRpb25z"
+                  "KToKICAgIHJldHVybiBydW4oIi91c3IvYmluL3N1ZG8iLCAiLS1ub24taW50ZXJhY3RpdmUiLCAiLS0iLCAqYXJndiwgKipv"
+                  "cHRpb25zKQoKCmRlZiBjaGVja2VkKHJlc3VsdCk6CiAgICByZXF1aXJlKHJlc3VsdC5zdGF0dXMgPT0gMCkKICAgIHJldHVy"
+                  "biByZXN1bHQuc3Rkb3V0CgoKZGVmIHByaXZpbGVnZWQoKmFyZ3YpOgogICAgcmV0dXJuIGNoZWNrZWQoc3VkbygqYXJndiwg"
+                  "dGltZW91dD00KSkKCgpkZWYgYWJzZW50KHBhdGgpOgogICAgdHJ5OgogICAgICAgIHBhdGgubHN0YXQoKQogICAgICAgIHJl"
+                  "dHVybiBGYWxzZQogICAgZXhjZXB0IEZpbGVOb3RGb3VuZEVycm9yOgogICAgICAgIHJldHVybiBUcnVlCgoKZGVmIGRlY29k"
+                  "ZShyZXBseSwga2luZCk6CiAgICByZXF1aXJlKG5vdCByZXBseS5zdGRlcnIpCiAgICB2YWx1ZSA9IGpzb24ubG9hZHMoY2hl"
+                  "Y2tlZChyZXBseSkpCiAgICByZXF1aXJlKHR5cGUodmFsdWUpIGlzIGRpY3QgYW5kIHZhbHVlLmdldCgidHlwZSIpID09IGtp"
+                  "bmQgYW5kICJkYXRhIiBpbiB2YWx1ZSkKICAgIHJldHVybiB2YWx1ZVsiZGF0YSJdCgoKY2xhc3MgU3lzdGVtZDoKICAgIGRl"
+                  "ZiBfX2luaXRfXyhzZWxmLCBjYXB0dXJlPXJ1biwgY29udHJvbD1Ob25lLCBtaXNzaW5nPWFic2VudCwgcGF1c2U9dGltZS5z"
+                  "bGVlcCk6CiAgICAgICAgc2VsZi5jYXB0dXJlID0gY2FwdHVyZQogICAgICAgIHNlbGYuY29udHJvbCA9IGNvbnRyb2wKICAg"
+                  "ICAgICBzZWxmLm1pc3NpbmcgPSBtaXNzaW5nCiAgICAgICAgc2VsZi5wYXVzZSA9IHBhdXNlCgogICAgZGVmIHF1ZXJ5KHNl"
+                  "bGYsICphcmdzKToKICAgICAgICByZXR1cm4gc2VsZi5jYXB0dXJlKCIvdXNyL2Jpbi9idXNjdGwiLCAiLS1zeXN0ZW0iLCAi"
+                  "LS1uby1wYWdlciIsICItLXRpbWVvdXQ9MXMiLAogICAgICAgICAgICAgICAgICAgICAgICAgICAgIi0tanNvbj1zaG9ydCIs"
+                  "ICphcmdzKQoKICAgIGRlZiBwcm9wZXJ0eShzZWxmLCBwYXRoLCBpZmFjZSwgbmFtZSwga2luZCk6CiAgICAgICAgcmV0dXJu"
+                  "IGRlY29kZShzZWxmLnF1ZXJ5KCJnZXQtcHJvcGVydHkiLCBCVVMsIHBhdGgsIEJVUyArICIuIiArIGlmYWNlLCBuYW1lKSwg"
+                  "a2luZCkKCiAgICBkZWYgbmFtZWQoc2VsZik6CiAgICAgICAgcmV0dXJuIHNlbGYucXVlcnkoImNhbGwiLCBCVVMsIFBSRUZJ"
+                  "WCwgQlVTICsgIi5NYW5hZ2VyIiwgIkdldFVuaXQiLCAicyIsIFVOSVQpCgogICAgZGVmIGdvbmUoc2VsZik6CiAgICAgICAg"
+                  "cmVwbHkgPSBzZWxmLm5hbWVkKCkKICAgICAgICBpZiByZXBseSA9PSBSZXN1bHQoMSwgYiIiLCBiIkNhbGwgZmFpbGVkOiBV"
+                  "bml0IGFwYy1wcm9iZS5zZXJ2aWNlIG5vdCBsb2FkZWQuXG4iKToKICAgICAgICAgICAgcmV0dXJuIHNlbGYubWlzc2luZyhG"
+                  "UkFHTUVOVCkgYW5kIHNlbGYubWlzc2luZyhDR1JPVVApCiAgICAgICAgcmVxdWlyZShkZWNvZGUocmVwbHksICJvIikgPT0g"
+                  "W09CSkVDVF0pCiAgICAgICAgcmV0dXJuIEZhbHNlCgogICAgZGVmIG93bmVkKHNlbGYsIG93bmVyKToKICAgICAgICByZXF1"
+                  "aXJlKGRlY29kZShzZWxmLm5hbWVkKCksICJvIikgPT0gW09CSkVDVF0gYW5kCiAgICAgICAgICAgICAgICBzZWxmLnByb3Bl"
+                  "cnR5KE9CSkVDVCwgIlVuaXQiLCAiRGVzY3JpcHRpb24iLCAicyIpID09ICJBUEMgaXNvbGF0ZWQgZW52aXJvbm1lbnQgZGlm"
+                  "ZmVyZW50aWFsIiBhbmQKICAgICAgICAgICAgICAgIHNlbGYucHJvcGVydHkoT0JKRUNULCAiVW5pdCIsICJUcmFuc2llbnQi"
+                  "LCAiYiIpIGlzIFRydWUgYW5kCiAgICAgICAgICAgICAgICBzZWxmLnByb3BlcnR5KE9CSkVDVCwgIlVuaXQiLCAiRnJhZ21l"
+                  "bnRQYXRoIiwgInMiKSA9PSBzdHIoRlJBR01FTlQpKQogICAgICAgIG9jdGV0cyA9IHNlbGYucHJvcGVydHkoT0JKRUNULCAi"
+                  "VW5pdCIsICJJbnZvY2F0aW9uSUQiLCAiYXkiKQogICAgICAgIHJlcXVpcmUodHlwZShvY3RldHMpIGlzIGxpc3QgYW5kIGxl"
+                  "bihvY3RldHMpID09IDE2IGFuZCBhbnkob2N0ZXRzKSBhbmQKICAgICAgICAgICAgICAgIGFsbCh0eXBlKHZhbHVlKSBpcyBp"
+                  "bnQgYW5kIDAgPD0gdmFsdWUgPD0gMjU1IGZvciB2YWx1ZSBpbiBvY3RldHMpKQogICAgICAgIGludm9jYXRpb24gPSBieXRl"
+                  "cyhvY3RldHMpLmhleCgpCiAgICAgICAgbGFiZWwgPSBmIl97b3JkKGludm9jYXRpb25bMF0pOjAyeH17aW52b2NhdGlvblsx"
+                  "Ol19IiBpZiBpbnZvY2F0aW9uWzBdLmlzZGlnaXQoKSBlbHNlIGludm9jYXRpb24KICAgICAgICBwYXRoID0gUFJFRklYICsg"
+                  "Ii91bml0LyIgKyBsYWJlbAogICAgICAgIHJlcGx5ID0gc2VsZi5xdWVyeSgiY2FsbCIsIEJVUywgUFJFRklYLCBCVVMgKyAi"
+                  "Lk1hbmFnZXIiLCAiR2V0VW5pdEJ5SW52b2NhdGlvbklEIiwKICAgICAgICAgICAgICAgICAgICAgICAgICAgImF5IiwgIjE2"
+                  "IiwgKm1hcChzdHIsIG9jdGV0cykpCiAgICAgICAgcmVxdWlyZShkZWNvZGUocmVwbHksICJvIikgPT0gW3BhdGhdKQogICAg"
+                  "ICAgIGZvciBjYW5kaWRhdGUgaW4gKE9CSkVDVCwgcGF0aCk6CiAgICAgICAgICAgIHJlcXVpcmUoc2VsZi5wcm9wZXJ0eShj"
+                  "YW5kaWRhdGUsICJVbml0IiwgIklkIiwgInMiKSA9PSBVTklUIGFuZAogICAgICAgICAgICAgICAgICAgIHNlbGYucHJvcGVy"
+                  "dHkoY2FuZGlkYXRlLCAiVW5pdCIsICJEb2N1bWVudGF0aW9uIiwgImFzIikgPT0gW293bmVyXSBhbmQKICAgICAgICAgICAg"
+                  "ICAgICAgICBzZWxmLnByb3BlcnR5KGNhbmRpZGF0ZSwgIlVuaXQiLCAiSW52b2NhdGlvbklEIiwgImF5IikgPT0gb2N0ZXRz"
+                  "KQogICAgICAgIHJldHVybiBJbnZvY2F0aW9uKHBhdGgsIHR1cGxlKG9jdGV0cykpCgogICAgZGVmIGVuZGVkKHNlbGYsIGlu"
+                  "dm9jYXRpb24pOgogICAgICAgIGRlZiBwcm9wZXJ0eV8oaWZhY2UsIG5hbWUsIGtpbmQpOgogICAgICAgICAgICByZXR1cm4g"
+                  "c2VsZi5wcm9wZXJ0eShpbnZvY2F0aW9uLnBhdGgsIGlmYWNlLCBuYW1lLCBraW5kKQogICAgICAgIHBpZCA9IHByb3BlcnR5"
+                  "XygiU2VydmljZSIsICJFeGVjTWFpblBJRCIsICJ1IikKICAgICAgICBzdGFydCA9IHByb3BlcnR5XygiU2VydmljZSIsICJF"
+                  "eGVjTWFpblN0YXJ0VGltZXN0YW1wTW9ub3RvbmljIiwgInQiKQogICAgICAgIGVuZCA9IHByb3BlcnR5XygiU2VydmljZSIs"
+                  "ICJFeGVjTWFpbkV4aXRUaW1lc3RhbXBNb25vdG9uaWMiLCAidCIpCiAgICAgICAgcmVxdWlyZShhbGwodHlwZSh2YWx1ZSkg"
+                  "aXMgaW50IGZvciB2YWx1ZSBpbiAocGlkLCBzdGFydCwgZW5kKSkgYW5kCiAgICAgICAgICAgICAgICBwaWQgPiAwIGFuZCAw"
+                  "IDwgc3RhcnQgPD0gZW5kIGFuZCBwcm9wZXJ0eV8oIlNlcnZpY2UiLCAiTWFpblBJRCIsICJ1IikgPT0gMCBhbmQKICAgICAg"
+                  "ICAgICAgICAgIHByb3BlcnR5XygiVW5pdCIsICJBY3RpdmVTdGF0ZSIsICJzIikgPT0gImZhaWxlZCIgYW5kCiAgICAgICAg"
+                  "ICAgICAgICBwcm9wZXJ0eV8oIlNlcnZpY2UiLCAiUmVzdWx0IiwgInMiKSA9PSAiZXhpdC1jb2RlIiBhbmQKICAgICAgICAg"
+                  "ICAgICAgIHByb3BlcnR5XygiU2VydmljZSIsICJFeGVjTWFpbkNvZGUiLCAiaSIpID09IDEgYW5kCiAgICAgICAgICAgICAg"
+                  "ICBwcm9wZXJ0eV8oIlNlcnZpY2UiLCAiRXhlY01haW5TdGF0dXMiLCAiaSIpID09IDEgYW5kCiAgICAgICAgICAgICAgICBw"
+                  "cm9wZXJ0eV8oIlNlcnZpY2UiLCAiU2xpY2UiLCAicyIpID09ICJzeXN0ZW0uc2xpY2UiIGFuZAogICAgICAgICAgICAgICAg"
+                  "KHNlbGYubWlzc2luZyhDR1JPVVApIG9yIGIicG9wdWxhdGVkIDAiIGluIChDR1JPVVAgLyAiY2dyb3VwLmV2ZW50cyIpLnJl"
+                  "YWRfYnl0ZXMoKS5zcGxpdGxpbmVzKCkpKQogICAgICAgIHJldHVybiBFbmRlZChpbnZvY2F0aW9uLCBwaWQsIHN0YXJ0LCBl"
+                  "bmQpCgogICAgZGVmIHBvbGljeShzZWxmLCBpbnZvY2F0aW9uLCBuYW1lcyk6CiAgICAgICAgY2hlY2tzID0gKAogICAgICAg"
+                  "ICAgICAoIlVuaXQiLCAiRHJvcEluUGF0aHMiLCAiYXMiLCBbXSksCiAgICAgICAgICAgICgiU2VydmljZSIsICJQYXNzRW52"
+                  "aXJvbm1lbnQiLCAiYXMiLCBbXSksCiAgICAgICAgICAgICgiU2VydmljZSIsICJFbnZpcm9ubWVudEZpbGVzIiwgImEoc2Ip"
+                  "IiwgW10pLAogICAgICAgICAgICAoIlNlcnZpY2UiLCAiUEFNTmFtZSIsICJzIiwgIiIpLAogICAgICAgICAgICAoIlNlcnZp"
+                  "Y2UiLCAiU2V0TG9naW5FbnZpcm9ubWVudCIsICJiIiwgRmFsc2UpLAogICAgICAgICAgICAoIlNlcnZpY2UiLCAiUm9vdERp"
+                  "cmVjdG9yeSIsICJzIiwgc3RyKFJPT1QpKSwKICAgICAgICAgICAgKCJTZXJ2aWNlIiwgIlVzZXIiLCAicyIsICI0ODEyMyIp"
+                  "LAogICAgICAgICAgICAoIlNlcnZpY2UiLCAiR3JvdXAiLCAicyIsICI0ODEyMyIpLAogICAgICAgICAgICAoIlNlcnZpY2Ui"
+                  "LCAiTm9OZXdQcml2aWxlZ2VzIiwgImIiLCBUcnVlKSwKICAgICAgICAgICAgKCJTZXJ2aWNlIiwgIlByb3RlY3RTeXN0ZW0i"
+                  "LCAicyIsICJzdHJpY3QiKSwKICAgICAgICAgICAgKCJTZXJ2aWNlIiwgIlByaXZhdGVEZXZpY2VzIiwgImIiLCBUcnVlKSwK"
+                  "ICAgICAgICAgICAgKCJTZXJ2aWNlIiwgIk1lbW9yeVByZXNzdXJlV2F0Y2giLCAicyIsICJza2lwIiksCiAgICAgICAgICAg"
+                  "ICgiU2VydmljZSIsICJSdW50aW1lTWF4VVNlYyIsICJ0IiwgNTBfMDAwXzAwMCksCiAgICAgICAgICAgICgiU2VydmljZSIs"
+                  "ICJMaW1pdENPUkUiLCAidCIsIDApLAogICAgICAgICAgICAoIlNlcnZpY2UiLCAiUmVzdGFydCIsICJzIiwgIm5vIiksCiAg"
+                  "ICAgICAgKQogICAgICAgIGZvciBpZmFjZSwgbmFtZSwga2luZCwgdmFsdWUgaW4gY2hlY2tzOgogICAgICAgICAgICBhY3R1"
+                  "YWwgPSBzZWxmLnByb3BlcnR5KGludm9jYXRpb24ucGF0aCwgaWZhY2UsIG5hbWUsIGtpbmQpCiAgICAgICAgICAgIHJlcXVp"
+                  "cmUodHlwZShhY3R1YWwpIGlzIHR5cGUodmFsdWUpIGFuZCBhY3R1YWwgPT0gdmFsdWUpCiAgICAgICAgdW5zZXQgPSBzZWxm"
+                  "LnByb3BlcnR5KGludm9jYXRpb24ucGF0aCwgIlNlcnZpY2UiLCAiVW5zZXRFbnZpcm9ubWVudCIsICJhcyIpCiAgICAgICAg"
+                  "cmVxdWlyZSh0eXBlKHVuc2V0KSBpcyBsaXN0IGFuZCBhbGwodHlwZSh2YWx1ZSkgaXMgc3RyIGZvciB2YWx1ZSBpbiB1bnNl"
+                  "dCkgYW5kIHNvcnRlZCh1bnNldCkgPT0gc29ydGVkKG5hbWVzKSkKCiAgICBkZWYgcmVsZWFzZShzZWxmLCBvd25lciwgZXhw"
+                  "ZWN0ZWQpOgogICAgICAgIGlmIHNlbGYuZ29uZSgpOgogICAgICAgICAgICByZXR1cm4KICAgICAgICByZXF1aXJlKGV4cGVj"
+                  "dGVkIGlzIG5vdCBOb25lKQogICAgICAgIGludm9jYXRpb24gPSBzZWxmLm93bmVkKG93bmVyKQogICAgICAgIHJlcXVpcmUo"
+                  "aW52b2NhdGlvbiA9PSBleHBlY3RlZCkKICAgICAgICBzdGF0ZSA9IHNlbGYucHJvcGVydHkoaW52b2NhdGlvbi5wYXRoLCAi"
+                  "VW5pdCIsICJBY3RpdmVTdGF0ZSIsICJzIikKICAgICAgICBpZiBzdGF0ZSAhPSAiZmFpbGVkIjoKICAgICAgICAgICAgc2Vs"
+                  "Zi5jb250cm9sKCJTIiwgaW52b2NhdGlvbikKICAgICAgICAgICAgZm9yIF8gaW4gcmFuZ2UoMTApOgogICAgICAgICAgICAg"
+                  "ICAgaWYgc2VsZi5nb25lKCk6CiAgICAgICAgICAgICAgICAgICAgcmV0dXJuCiAgICAgICAgICAgICAgICByZXF1aXJlKHNl"
+                  "bGYub3duZWQob3duZXIpID09IGludm9jYXRpb24pCiAgICAgICAgICAgICAgICBpZiBzZWxmLnByb3BlcnR5KGludm9jYXRp"
+                  "b24ucGF0aCwgIlVuaXQiLCAiQWN0aXZlU3RhdGUiLCAicyIpID09ICJmYWlsZWQiOgogICAgICAgICAgICAgICAgICAgIGJy"
+                  "ZWFrCiAgICAgICAgICAgICAgICBzZWxmLnBhdXNlKDAuMSkKICAgICAgICAgICAgZWxzZToKICAgICAgICAgICAgICAgIHJh"
+                  "aXNlIFVuYXZhaWxhYmxlKCkKICAgICAgICByZXF1aXJlKHNlbGYub3duZWQob3duZXIpID09IGludm9jYXRpb24pCiAgICAg"
+                  "ICAgc2VsZi5jb250cm9sKCJSIiwgaW52b2NhdGlvbikKICAgICAgICBmb3IgXyBpbiByYW5nZSgxMCk6CiAgICAgICAgICAg"
+                  "IGlmIHNlbGYuZ29uZSgpOgogICAgICAgICAgICAgICAgcmV0dXJuCiAgICAgICAgICAgIHNlbGYucGF1c2UoMC4xKQogICAg"
+                  "ICAgIHJhaXNlIFVuYXZhaWxhYmxlKCkKCgoKdHJ5OgogICAgcGF5bG9hZCA9IHN5cy5zdGRpbi5idWZmZXIucmVhZCg2NykK"
+                  "ICAgIGNvbnRyb2wgPSByZS5mdWxsbWF0Y2gocmIiKFtTUl0pKFthLWYwLTldezMyfSkoW2EtZjAtOV17MzJ9KVxuIiwgcGF5"
+                  "bG9hZCkKICAgIGlmIGNvbnRyb2w6CiAgICAgICAgYnVzID0gU3lzdGVtZCgpCiAgICAgICAgb3duZXIgPSAiaHR0cHM6Ly9h"
+                  "cGMuaW52YWxpZC9kaWFnbm9zdGljLyIgKyBjb250cm9sWzJdLmRlY29kZSgiYXNjaWkiKQogICAgICAgIGludm9jYXRpb24g"
+                  "PSBidXMub3duZWQob3duZXIpCiAgICAgICAgcmVxdWlyZShieXRlcyhpbnZvY2F0aW9uLm9jdGV0cykuaGV4KCkuZW5jb2Rl"
+                  "KCJhc2NpaSIpID09IGNvbnRyb2xbM10pCiAgICAgICAgbWV0aG9kID0gKCJTdG9wIiwgInMiLCAiZmFpbCIpIGlmIGNvbnRy"
+                  "b2xbMV0gPT0gYiJTIiBlbHNlICgiUmVzZXRGYWlsZWQiLCkKICAgICAgICBjaGVja2VkKGJ1cy5xdWVyeSgiY2FsbCIsIEJV"
+                  "UywgaW52b2NhdGlvbi5wYXRoLCBCVVMgKyAiLlVuaXQiLCAqbWV0aG9kKSkKICAgICAgICBzeXMuZXhpdCgwKQogICAgbWF0"
+                  "Y2ggPSByZS5mdWxsbWF0Y2gocmIiKFtBQl0pKFthLWYwLTldezMyfSlcbiIsIHBheWxvYWQpCiAgICByZXF1aXJlKG1hdGNo"
+                  "KQogICAgY29tbWFuZHMgPSBqc29uLmxvYWRzKGJhc2U2NC5iNjRkZWNvZGUoIlcxc2lMM1Z6Y2k5aWFXNHZjM2x6ZEdWdFpD"
+                  "MXlkVzRpTENJdExYQnliM0JsY25SNVBVTnZiR3hsWTNSTmIyUmxQV2x1WVdOMGFYWmxJaXdpTFMxeGRXbGxkQ0lzSWkwdGNH"
+                  "bHdaU0lzSWkwdGQyRnBkQ0lzSWkwdFpYaHdZVzVrTFdWdWRtbHliMjV0Wlc1MFBXNXZJaXdpTFMxMWJtbDBQV0Z3WXkxd2Nt"
+                  "OWlaU0lzSWkwdGNISnZjR1Z5ZEhrOVVtOXZkRVJwY21WamRHOXllVDB2YjNCMEwyRndZeTl5YjI5MElpd2lMUzF3Y205d1pY"
+                  "SjBlVDFOYjNWdWRFRlFTVlpHVXoxNVpYTWlMQ0l0TFhCeWIzQmxjblI1UFZCeWIzUmxZM1JUZVhOMFpXMDljM1J5YVdOMElp"
+                  "d2lMUzF3Y205d1pYSjBlVDFRY21sMllYUmxSR1YyYVdObGN6MTVaWE1pTENJdExYQnliM0JsY25SNVBWQnlhWFpoZEdWSlVF"
+                  "TTllV1Z6SWl3aUxTMXdjbTl3WlhKMGVUMVFjbTkwWldOMFVISnZZejFwYm5acGMybGliR1VpTENJdExYQnliM0JsY25SNVBV"
+                  "SnBibVJTWldGa1QyNXNlVkJoZEdoelBTOTFjM0l2YkdsaUwzZzRObDgyTkMxc2FXNTFlQzFuYm5VNkwyeHBZaTk0T0RaZk5q"
+                  "UXRiR2x1ZFhndFoyNTFJaXdpTFMxd2NtOXdaWEowZVQxQ2FXNWtVbVZoWkU5dWJIbFFZWFJvY3owdmRYTnlMMnhwWWpZME9p"
+                  "OXNhV0kyTkNJc0lpMHRjSEp2Y0dWeWRIazlWR1Z0Y0c5eVlYSjVSbWxzWlZONWMzUmxiVDB2YUc5dFpTOWhjR002Ylc5a1pU"
+                  "MHdOekF3TEhWcFpEMDBPREV5TXl4bmFXUTlORGd4TWpNc2MybDZaVDAyTkUwaUxDSXRMWEJ5YjNCbGNuUjVQVlJsYlhCdmNt"
+                  "RnllVVpwYkdWVGVYTjBaVzA5TDNkdmNtczZiVzlrWlQwd056QXdMSFZwWkQwME9ERXlNeXhuYVdROU5EZ3hNak1zYzJsNlpU"
+                  "MHhUU0lzSWkwdGNISnZjR1Z5ZEhrOVZHVnRjRzl5WVhKNVJtbHNaVk41YzNSbGJUMHZkRzF3T20xdlpHVTlNRGN3TUN4MWFX"
+                  "UTlORGd4TWpNc1oybGtQVFE0TVRJekxITnBlbVU5TmpSTklpd2lMUzF3Y205d1pYSjBlVDFWYzJWeVBUUTRNVEl6SWl3aUxT"
+                  "MXdjbTl3WlhKMGVUMUhjbTkxY0QwME9ERXlNeUlzSWkwdGNISnZjR1Z5ZEhrOVYyOXlhMmx1WjBScGNtVmpkRzl5ZVQwdmQy"
+                  "OXlheUlzSWkwdGNISnZjR1Z5ZEhrOVZVMWhjMnM5TURBM055SXNJaTB0Y0hKdmNHVnlkSGs5VG05T1pYZFFjbWwyYVd4bFoy"
+                  "VnpQWGxsY3lJc0lpMHRjSEp2Y0dWeWRIazlRMkZ3WVdKcGJHbDBlVUp2ZFc1a2FXNW5VMlYwUFNJc0lpMHRjSEp2Y0dWeWRI"
+                  "azlRVzFpYVdWdWRFTmhjR0ZpYVd4cGRHbGxjejBpTENJdExYQnliM0JsY25SNVBWSmxjM1J5YVdOMFUxVkpSRk5IU1VROWVX"
+                  "VnpJaXdpTFMxd2NtOXdaWEowZVQxU1pYTjBjbWxqZEU1aGJXVnpjR0ZqWlhNOWVXVnpJaXdpTFMxd2NtOXdaWEowZVQxTWIy"
+                  "TnJVR1Z5YzI5dVlXeHBkSGs5ZVdWeklpd2lMUzF3Y205d1pYSjBlVDFMWlhseWFXNW5UVzlrWlQxd2NtbDJZWFJsSWl3aUxT"
+                  "MXdjbTl3WlhKMGVUMVFjbTkwWldOMFMyVnlibVZzVkhWdVlXSnNaWE05ZVdWeklpd2lMUzF3Y205d1pYSjBlVDFRY205MFpX"
+                  "TjBTMlZ5Ym1Wc1RXOWtkV3hsY3oxNVpYTWlMQ0l0TFhCeWIzQmxjblI1UFZCeWIzUmxZM1JMWlhKdVpXeE1iMmR6UFhsbGN5"
+                  "SXNJaTB0Y0hKdmNHVnlkSGs5VUhKdmRHVmpkRU52Ym5SeWIyeEhjbTkxY0hNOWVXVnpJaXdpTFMxd2NtOXdaWEowZVQxUWNt"
+                  "OTBaV04wUTJ4dlkyczllV1Z6SWl3aUxTMXdjbTl3WlhKMGVUMVFjbTkwWldOMFNHOXpkRzVoYldVOWVXVnpJaXdpTFMxd2Nt"
+                  "OXdaWEowZVQxSlVFRmtaSEpsYzNORVpXNTVQV0Z1ZVNJc0lpMHRjSEp2Y0dWeWRIazlTVkJCWkdSeVpYTnpRV3hzYjNjOU1U"
+                  "STNMakF1TUM0eElpd2lMUzF3Y205d1pYSjBlVDFTWlhOMGNtbGpkRUZrWkhKbGMzTkdZVzFwYkdsbGN6MUJSbDlKVGtWVUlF"
+                  "RkdYMVZPU1ZnaUxDSXRMWEJ5YjNCbGNuUjVQVkpsWVdSUGJteDVVR0YwYUhNOUxTc3ZjSEp2WXk5d2NtVnpjM1Z5WlM5dFpX"
+                  "MXZjbmtpTENJdExYQnliM0JsY25SNVBWUmhjMnR6VFdGNFBURXlPQ0lzSWkwdGNISnZjR1Z5ZEhrOVRXVnRiM0o1VFdGNFBU"
+                  "SkhJaXdpTFMxd2NtOXdaWEowZVQxTWFXMXBkRU5QVWtVOU1DSXNJaTB0Y0hKdmNHVnlkSGs5VFdWdGIzSjVVSEpsYzNOMWNt"
+                  "VlhZWFJqYUQxemEybHdJaXdpTFMxd2NtOXdaWEowZVQxU2RXNTBhVzFsVFdGNFUyVmpQVFV3SWl3aUxTMXdjbTl3WlhKMGVU"
+                  "MVVhVzFsYjNWMFUzUnZjRk5sWXoweElpd2lMUzF3Y205d1pYSjBlVDFMYVd4c1RXOWtaVDFqYjI1MGNtOXNMV2R5YjNWd0lp"
+                  "d2lMUzF3Y205d1pYSjBlVDFUWlc1a1UwbEhTMGxNVEQxNVpYTWlMQ0l0TFhCeWIzQmxjblI1UFVKcGJtUlNaV0ZrVDI1c2VW"
+                  "QmhkR2h6UFM5MWMzSXZZbWx1TDJKaGMyZzZMMkpwYmk5aVlYTm9JaXdpTFMxd2NtOXdaWEowZVQxQ2FXNWtVbVZoWkU5dWJI"
+                  "bFFZWFJvY3owdmRYTnlMMkpwYmk5MGFXMWxiM1YwT2k5aWFXNHZkR2x0Wlc5MWRDSXNJaTB0Y0hKdmNHVnlkSGs5UW1sdVpG"
+                  "SmxZV1JQYm14NVVHRjBhSE05TDI5d2RDOWhjR012Y0hKdlltVXVjMmc2TDNCeWIySmxMbk5vSWl3aUxTMXpaWFJsYm5ZOVNF"
+                  "OU5SVDB2YUc5dFpTOWhjR01pTENJdExYTmxkR1Z1ZGoxRFRFRlZSRVZmUTA5T1JrbEhYMFJKVWowdmFHOXRaUzloY0dNdkxt"
+                  "TnNZWFZrWlNJc0lpMHRjMlYwWlc1MlBWUk5VRVJKVWowdmRHMXdJaXdpTFMxelpYUmxiblk5VUVGVVNEMHZibTl1WlhocGMz"
+                  "UmxiblFpTENJdExYTmxkR1Z1ZGoxSVZGUlFVMTlRVWs5WVdUMW9kSFJ3T2k4dk1USTNMakF1TUM0eE9qZ3hNVGdpTENJdExY"
+                  "TmxkR1Z1ZGoxRFRFRlZSRVZmUTA5RVJWOUVTVk5CUWt4RlgwNVBUa1ZUVTBWT1ZFbEJURjlVVWtGR1JrbERQVEVpTENJdExY"
+                  "TmxkR1Z1ZGoxRVNWTkJRa3hGWDBGVlZFOVZVRVJCVkVWU1BURWlMQ0l0TFhObGRHVnVkajFFU1ZOQlFreEZYMVZRUkVGVVJW"
+                  "TTlNU0lzSWkwdGMyVjBaVzUyUFVSSlUwRkNURVZmVkVWTVJVMUZWRkpaUFRFaUxDSXRMWE5sZEdWdWRqMUVTVk5CUWt4Rlgw"
+                  "VlNVazlTWDFKRlVFOVNWRWxPUnoweElpd2lMUzF6WlhSbGJuWTlSRWxUUVVKTVJWOUdSVVZFUWtGRFMxOURUMDFOUVU1RVBU"
+                  "RWlMQ0l0TFhObGRHVnVkajFEVEVGVlJFVmZRMDlFUlY5TlFWaGZVa1ZVVWtsRlV6MHdJaXdpTFMxelpYUmxiblk5UTB4QlZV"
+                  "UkZYME5QUkVWZlRVRllYMDlWVkZCVlZGOVVUMHRGVGxNOU1qVTJJaXdpTFMxelpYUmxiblk5UTB4QlZVUkZYME5QUkVWZlJF"
+                  "bFRRVUpNUlY5QlZWUlBYMDFGVFU5U1dUMHhJaXdpTFMxelpYUmxiblk5UTB4QlZVUkZYME5QUkVWZlJFbFRRVUpNUlY5RFRF"
+                  "RlZSRVZmVFVSVFBURWlMQ0l0TFhObGRHVnVkajFEVEVGVlJFVmZRMDlFUlY5RVNWTkJRa3hGWDBKQlEwdEhVazlWVGtSZlZF"
+                  "RlRTMU05TVNJc0lpMHRjMlYwWlc1MlBVMUJXRjlVU0VsT1MwbE9SMTlVVDB0RlRsTTlNQ0lzSWkwdGMyVjBaVzUyUFVOTVFW"
+                  "VkVSVjlEVDBSRlgwTkZVbFJmVTFSUFVrVTlZblZ1Wkd4bFpDSXNJaTB0YzJWMFpXNTJQVXhCVGtjOVF5NVZWRVl0T0NJc0lp"
+                  "OWlhVzR2WVhCakxXWnBjbk4wTFdWNFpXTWlMQ0p3Y205aVpTSmRMRnNpTDNWemNpOWlhVzR2YzNsemRHVnRaQzF5ZFc0aUxD"
+                  "SXRMWEJ5YjNCbGNuUjVQVU52Ykd4bFkzUk5iMlJsUFdsdVlXTjBhWFpsSWl3aUxTMXhkV2xsZENJc0lpMHRjR2x3WlNJc0lp"
+                  "MHRkMkZwZENJc0lpMHRaWGh3WVc1a0xXVnVkbWx5YjI1dFpXNTBQVzV2SWl3aUxTMTFibWwwUFdGd1l5MXdjbTlpWlNJc0lp"
+                  "MHRjSEp2Y0dWeWRIazlVbTl2ZEVScGNtVmpkRzl5ZVQwdmIzQjBMMkZ3WXk5eWIyOTBJaXdpTFMxd2NtOXdaWEowZVQxTmIz"
+                  "VnVkRUZRU1ZaR1V6MTVaWE1pTENJdExYQnliM0JsY25SNVBWQnliM1JsWTNSVGVYTjBaVzA5YzNSeWFXTjBJaXdpTFMxd2Nt"
+                  "OXdaWEowZVQxUWNtbDJZWFJsUkdWMmFXTmxjejE1WlhNaUxDSXRMWEJ5YjNCbGNuUjVQVkJ5YVhaaGRHVkpVRU05ZVdWeklp"
+                  "d2lMUzF3Y205d1pYSjBlVDFRY205MFpXTjBVSEp2WXoxcGJuWnBjMmxpYkdVaUxDSXRMWEJ5YjNCbGNuUjVQVUpwYm1SU1pX"
+                  "RmtUMjVzZVZCaGRHaHpQUzkxYzNJdmJHbGlMM2c0Tmw4Mk5DMXNhVzUxZUMxbmJuVTZMMnhwWWk5NE9EWmZOalF0YkdsdWRY"
+                  "Z3RaMjUxSWl3aUxTMXdjbTl3WlhKMGVUMUNhVzVrVW1WaFpFOXViSGxRWVhSb2N6MHZkWE55TDJ4cFlqWTBPaTlzYVdJMk5D"
+                  "SXNJaTB0Y0hKdmNHVnlkSGs5VkdWdGNHOXlZWEo1Um1sc1pWTjVjM1JsYlQwdmFHOXRaUzloY0dNNmJXOWtaVDB3TnpBd0xI"
+                  "VnBaRDAwT0RFeU15eG5hV1E5TkRneE1qTXNjMmw2WlQwMk5FMGlMQ0l0TFhCeWIzQmxjblI1UFZSbGJYQnZjbUZ5ZVVacGJH"
+                  "VlRlWE4wWlcwOUwzZHZjbXM2Ylc5a1pUMHdOekF3TEhWcFpEMDBPREV5TXl4bmFXUTlORGd4TWpNc2MybDZaVDB4VFNJc0lp"
+                  "MHRjSEp2Y0dWeWRIazlWR1Z0Y0c5eVlYSjVSbWxzWlZONWMzUmxiVDB2ZEcxd09tMXZaR1U5TURjd01DeDFhV1E5TkRneE1q"
+                  "TXNaMmxrUFRRNE1USXpMSE5wZW1VOU5qUk5JaXdpTFMxd2NtOXdaWEowZVQxVmMyVnlQVFE0TVRJeklpd2lMUzF3Y205d1pY"
+                  "SjBlVDFIY205MWNEMDBPREV5TXlJc0lpMHRjSEp2Y0dWeWRIazlWMjl5YTJsdVowUnBjbVZqZEc5eWVUMHZkMjl5YXlJc0lp"
+                  "MHRjSEp2Y0dWeWRIazlWVTFoYzJzOU1EQTNOeUlzSWkwdGNISnZjR1Z5ZEhrOVRtOU9aWGRRY21sMmFXeGxaMlZ6UFhsbGN5"
+                  "SXNJaTB0Y0hKdmNHVnlkSGs5UTJGd1lXSnBiR2wwZVVKdmRXNWthVzVuVTJWMFBTSXNJaTB0Y0hKdmNHVnlkSGs5UVcxaWFX"
+                  "VnVkRU5oY0dGaWFXeHBkR2xsY3owaUxDSXRMWEJ5YjNCbGNuUjVQVkpsYzNSeWFXTjBVMVZKUkZOSFNVUTllV1Z6SWl3aUxT"
+                  "MXdjbTl3WlhKMGVUMVNaWE4wY21samRFNWhiV1Z6Y0dGalpYTTllV1Z6SWl3aUxTMXdjbTl3WlhKMGVUMU1iMk5yVUdWeWMy"
+                  "OXVZV3hwZEhrOWVXVnpJaXdpTFMxd2NtOXdaWEowZVQxTFpYbHlhVzVuVFc5a1pUMXdjbWwyWVhSbElpd2lMUzF3Y205d1pY"
+                  "SjBlVDFRY205MFpXTjBTMlZ5Ym1Wc1ZIVnVZV0pzWlhNOWVXVnpJaXdpTFMxd2NtOXdaWEowZVQxUWNtOTBaV04wUzJWeWJt"
+                  "VnNUVzlrZFd4bGN6MTVaWE1pTENJdExYQnliM0JsY25SNVBWQnliM1JsWTNSTFpYSnVaV3hNYjJkelBYbGxjeUlzSWkwdGNI"
+                  "SnZjR1Z5ZEhrOVVISnZkR1ZqZEVOdmJuUnliMnhIY205MWNITTllV1Z6SWl3aUxTMXdjbTl3WlhKMGVUMVFjbTkwWldOMFEy"
+                  "eHZZMnM5ZVdWeklpd2lMUzF3Y205d1pYSjBlVDFRY205MFpXTjBTRzl6ZEc1aGJXVTllV1Z6SWl3aUxTMXdjbTl3WlhKMGVU"
+                  "MUpVRUZrWkhKbGMzTkVaVzU1UFdGdWVTSXNJaTB0Y0hKdmNHVnlkSGs5U1ZCQlpHUnlaWE56UVd4c2IzYzlNVEkzTGpBdU1D"
+                  "NHhJaXdpTFMxd2NtOXdaWEowZVQxU1pYTjBjbWxqZEVGa1pISmxjM05HWVcxcGJHbGxjejFCUmw5SlRrVlVJRUZHWDFWT1NW"
+                  "Z2lMQ0l0TFhCeWIzQmxjblI1UFZKbFlXUlBibXg1VUdGMGFITTlMU3N2Y0hKdll5OXdjbVZ6YzNWeVpTOXRaVzF2Y25raUxD"
+                  "SXRMWEJ5YjNCbGNuUjVQVlJoYzJ0elRXRjRQVEV5T0NJc0lpMHRjSEp2Y0dWeWRIazlUV1Z0YjNKNVRXRjRQVEpISWl3aUxT"
+                  "MXdjbTl3WlhKMGVUMU1hVzFwZEVOUFVrVTlNQ0lzSWkwdGNISnZjR1Z5ZEhrOVRXVnRiM0o1VUhKbGMzTjFjbVZYWVhSamFE"
+                  "MXphMmx3SWl3aUxTMXdjbTl3WlhKMGVUMVNkVzUwYVcxbFRXRjRVMlZqUFRVd0lpd2lMUzF3Y205d1pYSjBlVDFVYVcxbGIz"
+                  "VjBVM1J2Y0ZObFl6MHhJaXdpTFMxd2NtOXdaWEowZVQxTGFXeHNUVzlrWlQxamIyNTBjbTlzTFdkeWIzVndJaXdpTFMxd2Nt"
+                  "OXdaWEowZVQxVFpXNWtVMGxIUzBsTVREMTVaWE1pTENJdExYQnliM0JsY25SNVBVSnBibVJTWldGa1QyNXNlVkJoZEdoelBT"
+                  "OTFjM0l2WW1sdUwySmhjMmc2TDJKcGJpOWlZWE5vSWl3aUxTMXdjbTl3WlhKMGVUMUNhVzVrVW1WaFpFOXViSGxRWVhSb2N6"
+                  "MHZkWE55TDJKcGJpOTBhVzFsYjNWME9pOWlhVzR2ZEdsdFpXOTFkQ0lzSWkwdGNISnZjR1Z5ZEhrOVFtbHVaRkpsWVdSUGJt"
+                  "eDVVR0YwYUhNOUwyOXdkQzloY0dNdmNISnZZbVV1YzJnNkwzQnliMkpsTG5Ob0lpd2lMUzF6WlhSbGJuWTlTRTlOUlQwdmFH"
+                  "OXRaUzloY0dNaUxDSXRMWE5sZEdWdWRqMURURUZWUkVWZlEwOU9Sa2xIWDBSSlVqMHZhRzl0WlM5aGNHTXZMbU5zWVhWa1pT"
+                  "SXNJaTB0YzJWMFpXNTJQVlJOVUVSSlVqMHZkRzF3SWl3aUxTMXpaWFJsYm5ZOVVFRlVTRDB2Ym05dVpYaHBjM1JsYm5RaUxD"
+                  "SXRMWE5sZEdWdWRqMUlWRlJRVTE5UVVrOVlXVDFvZEhSd09pOHZNVEkzTGpBdU1DNHhPamd4TVRnaUxDSXRMWE5sZEdWdWRq"
+                  "MURURUZWUkVWZlEwOUVSVjlFU1ZOQlFreEZYMDVQVGtWVFUwVk9WRWxCVEY5VVVrRkdSa2xEUFRFaUxDSXRMWE5sZEdWdWRq"
+                  "MUVTVk5CUWt4RlgwRlZWRTlWVUVSQlZFVlNQVEVpTENJdExYTmxkR1Z1ZGoxRVNWTkJRa3hGWDFWUVJFRlVSVk05TVNJc0lp"
+                  "MHRjMlYwWlc1MlBVUkpVMEZDVEVWZlZFVk1SVTFGVkZKWlBURWlMQ0l0TFhObGRHVnVkajFFU1ZOQlFreEZYMFZTVWs5U1gx"
+                  "SkZVRTlTVkVsT1J6MHhJaXdpTFMxelpYUmxiblk5UkVsVFFVSk1SVjlHUlVWRVFrRkRTMTlEVDAxTlFVNUVQVEVpTENJdExY"
+                  "TmxkR1Z1ZGoxRFRFRlZSRVZmUTA5RVJWOU5RVmhmVWtWVVVrbEZVejB3SWl3aUxTMXpaWFJsYm5ZOVEweEJWVVJGWDBOUFJF"
+                  "VmZUVUZZWDA5VlZGQlZWRjlVVDB0RlRsTTlNalUySWl3aUxTMXpaWFJsYm5ZOVEweEJWVVJGWDBOUFJFVmZSRWxUUVVKTVJW"
+                  "OUJWVlJQWDAxRlRVOVNXVDB4SWl3aUxTMXpaWFJsYm5ZOVEweEJWVVJGWDBOUFJFVmZSRWxUUVVKTVJWOURURUZWUkVWZlRV"
+                  "UlRQVEVpTENJdExYTmxkR1Z1ZGoxRFRFRlZSRVZmUTA5RVJWOUVTVk5CUWt4RlgwSkJRMHRIVWs5VlRrUmZWRUZUUzFNOU1T"
+                  "SXNJaTB0YzJWMFpXNTJQVTFCV0Y5VVNFbE9TMGxPUjE5VVQwdEZUbE05TUNJc0lpMHRjMlYwWlc1MlBVTk1RVlZFUlY5RFQw"
+                  "UkZYME5GVWxSZlUxUlBVa1U5WW5WdVpHeGxaQ0lzSWkwdGMyVjBaVzUyUFV4QlRrYzlReTVWVkVZdE9DSXNJaTB0Y0hKdmNH"
+                  "VnlkSGs5Vlc1elpYUkZiblpwY205dWJXVnVkRDFKYldGblpVOVRJRWx0WVdkbFZtVnljMmx2YmlJc0lpOWlhVzR2WVhCakxX"
+                  "WnBjbk4wTFdWNFpXTWlMQ0p3Y205aVpTSmRYUT09IikpCiAgICBwcm9ncmFtLCAqYXJncyA9IGNvbW1hbmRzW21hdGNoWzFd"
+                  "ID09IGIiQiJdCiAgICBjb21wbGV0ZWQgPSBzdWJwcm9jZXNzLnJ1bihbcHJvZ3JhbSwgIi0tZGVzY3JpcHRpb249QVBDIGlz"
+                  "b2xhdGVkIGVudmlyb25tZW50IGRpZmZlcmVudGlhbCIsCiAgICAgICAgIi0tcHJvcGVydHk9RG9jdW1lbnRhdGlvbj1odHRw"
+                  "czovL2FwYy5pbnZhbGlkL2RpYWdub3N0aWMvIiArIG1hdGNoWzJdLmRlY29kZSgiYXNjaWkiKSwgKmFyZ3NdLAogICAgICAg"
+                  "IGVudj17IlBBVEgiOiAiL3Vzci9zYmluOi91c3IvYmluOi9zYmluOi9iaW4iLCAiTENfQUxMIjogIkMifSwgY3dkPSIvIiwK"
+                  "ICAgICAgICBzdGRpbj1zdWJwcm9jZXNzLkRFVk5VTEwsIHRpbWVvdXQ9NTQpCiAgICBzeXMuZXhpdChjb21wbGV0ZWQucmV0"
+                  "dXJuY29kZSBpZiBjb21wbGV0ZWQucmV0dXJuY29kZSA+PSAwIGVsc2UgMTI1KQpleGNlcHQgRXhjZXB0aW9uOgogICAgc3lz"
+                  "LmV4aXQoMTI1KQo="
+              ),
+              "binary": (
+                  "f0VMRgIBAQAAAAAAAAAAAAIAPgABAAAAEBcAAQAAAABAAAAAAAAAAFgMAAAAAAAAAAAAAEAAOAAEAEAABQAEAAYAAAAEAAAA"
+                  "QAAAAAAAAABAAAABAAAAAEAAAAEAAAAA4AAAAAAAAADgAAAAAAAAAAgAAAAAAAAAAQAAAAQAAAAAAAAAAAAAAAAAAAEAAAAA"
+                  "AAAAAQAAAAAQBwAAAAAAABAHAAAAAAAAABAAAAAAAAABAAAABQAAABAHAAAAAAAAEBcAAQAAAAAQFwABAAAAALgEAAAAAAAA"
+                  "uAQAAAAAAAAAEAAAAAAAAFHldGQGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAA"
+                  "jBkAAQAAAABKGgABAAAAALcZAAEAAAAA+RkAAQAAAAC+BQABAAAAAEQEAAEAAAAAAAAAAAAAAAA+BQABAAAAACQEAAEAAAAA"
+                  "AAAAAAAAAABQBQABAAAAAAUEAAEAAAAAAAAAAAAAAACFBQABAAAAAPgDAAEAAAAAAAAAAAAAAABOBAABAAAAACwGAAEAAAAA"
+                  "AAAAAAAAAAADBgABAAAAAE4GAAEAAAAAAAAAAAAAAABXBQABAAAAAE4GAAEAAAAAAAAAAAAAAAD3BAABAAAAAE4GAAEAAAAA"
+                  "AAAAAAAAAABaBAABAAAAAE4GAAEAAAAAAAAAAAAAAACKBQABAAAAAE4GAAEAAAAAAAAAAAAAAADLBQABAAAAAE4GAAEAAAAA"
+                  "AAAAAAAAAAAHBQABAAAAAG8GAAEAAAAAAAAAAAAAAACgBAABAAAAAEoGAAEAAAAAAAAAAAAAAABsBAABAAAAAE4GAAEAAAAA"
+                  "AAAAAAAAAAAfBQABAAAAAE4GAAEAAAAAAAAAAAAAAADSBAABAAAAAE4GAAEAAAAAAAAAAAAAAAC+BAABAAAAAG8GAAEAAAAA"
+                  "AAAAAAAAAACnBQABAAAAADwEAAEAAAAAAAAAAAAAAACiBQABAAAAAEIGAAEAAAAAAAAAAAAAAAAAAAAAAAAAAGsFAAEAAAAA"
+                  "SgQAAQAAAAAAAAAAAAAAAMMFAAEAAAAASgQAAQAAAAAAAAAAAAAAAH8FAAEAAAAACgQAAQAAAAAAAAAAAAAAAOQFAAEAAAAA"
+                  "AAAAAAAAAAABAAAAAAAAAHAFAAEAAAAAAAAAAAAAAAACAAAAAAAAAPIFAAEAAAAAAAAAAAAAAAADAAAAAAAAAIwEAAEAAAAA"
+                  "HAQAAQAAAAAAAAAAAAAAAAAAAAAAAAAAL2Jpbi9hcGMtZmlyc3QtZXhlYwAAAAAAAAAAAAAAAABDTEFVREVfQ09ERV9PQVVU"
+                  "SF9UT0tFTgAvbm9uZXhpc3RlbnQAL3RtcAAvdXNyL3NiaW4vbm9sb2dpbgAvY2EucGVtAC9ob21lL2FwYy8uY2xhdWRlAHBy"
+                  "b2JlAGJ1bmRsZWQAL2hvbWUvYXBjAEhUVFBTX1BST1hZAERJU0FCTEVfVEVMRU1FVFJZAENMQVVERV9DT0RFX0RJU0FCTEVf"
+                  "QVVUT19NRU1PUlkATk9ERV9FWFRSQV9DQV9DRVJUUwBDTEFVREVfQ09ERV9NQVhfT1VUUFVUX1RPS0VOUwBNQVhfVEhJTktJ"
+                  "TkdfVE9LRU5TAENMQVVERV9DT0RFX0RJU0FCTEVfQkFDS0dST1VORF9UQVNLUwBESVNBQkxFX1VQREFURVMAQ0xBVURFX0NP"
+                  "REVfTUFYX1JFVFJJRVMAQ0xBVURFX0NPREVfRElTQUJMRV9DTEFVREVfTURTAENMQVVERV9DT05GSUdfRElSAFRNUERJUgBE"
+                  "SVNBQkxFX0FVVE9VUERBVEVSAFVTRVIASk9VUk5BTF9TVFJFQU0AU0hFTEwAUEFUSABESVNBQkxFX0VSUk9SX1JFUE9SVElO"
+                  "RwBMQU5HAENMQVVERV9DT0RFX0NFUlRfU1RPUkUASE9NRQBMT0dOQU1FAERJU0FCTEVfRkVFREJBQ0tfQ09NTUFORABJTlZP"
+                  "Q0FUSU9OX0lEAFNZU1RFTURfRVhFQ19QSUQAQ0xBVURFX0NPREVfRElTQUJMRV9OT05FU1NFTlRJQUxfVFJBRkZJQwBodHRw"
+                  "Oi8vMTI3LjAuMC4xOjgxMTgAQy5VVEYtOAAyNTYAMQAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMABBUEMgYm91"
+                  "bmRhcnlfZmlyc3RfZGlhZ25vc3RpY19ub19yZXBybwoAQVBDIGJvdW5kYXJ5X2ZpcnN0X21vZGUKAEFQQyBib3VuZGFyeV9m"
+                  "aXJzdF9lbnZpcm9ubWVudF9pbnZhbGlkCgBBUEMgYm91bmRhcnlfZmlyc3RfZW52aXJvbm1lbnRfODAwCgAAAAgAAAAAAAAA"
+                  "AAAAAAAAAAAx7UiLPCRIjXQkCEiNVPwQSIPk8OgLAAAAice4PAAAAA8FDwtVSInlQVdBVkFVQVRTSIPsKEiD/wIPlcBIhfYP"
+                  "lMEIwQ+FjwMAAEiJ00iLFkiF0g+EgAMAAIoChMB0Gkj/wrnAAwABOgF1FUj/wYoCSP/ChMB18OsFucADAAExwDoBD4VRAwAA"
+                  "SItWCEiF0g+ERAMAAIoChMB0Gkj/wrk2BAABOgF1FUj/wYoCSP/ChMB18OsFuTYEAAExwDoBD4UVAwAASIXbD4QMAwAASIN+"
+                  "EAAPhQEDAAAPV8APEUW6DylFsEiLA0iFwA+EFAMAADHJSInGMdJIgfmAAAAAD4S+AgAAMf+APgB0FEj/z0j/xkiB/wDw//91"
+                  "7OmjAgAAidYp/oHGAID//4H+/3///w+CjQIAACn6/8JIi3TLCEj/wUiF9nWxRTH/QbygAwABigiA+V90D4Dh34DBpYD55g+C"
+                  "XQIAADH2uv////+J8UCKPAhEjUfG/8b/wkGA+PV37ECA/1905kGJ+EGA4N9BgMClQYD45XfVQID/PQ+FIQIAADH/g/4BdQj/"
+                  "xzn3dB/rKjH/SIP/F3TwRIoEOEQ6h+ADAAF140j/x0g5+XXlgLngAwABAA+E6AEAAEyNNAhFMe1KjTztAAAAAEmD/RlMjYR/"
+                  "SAEAAU0PRMRJg/0TSI28f0ABAAFJD0P4RTHJTIsHg/4BdQpB/8FBOfF0HOshRTHJR4oUCEWE0nTqRjgUCHXkSf/BTDnJdelB"
+                  "gDwIAHQOSf/FSYP9GnWZ6eEBAABIgf+gAwABD4RoAQAAQoB8LbAAD4VcAQAAi3cQSIP+Aw+HTwEAAEn/xv8k9SABAAFIi08I"
+                  "igGEwHQUSP/BQToGdQ5J/8aKAUj/wYTAde8xwEE6Bg+FHAEAAOtuTIn3SMfG/////+isAQAAhcAPhAMBAACJwUGAPA46D4X2"
+                  "AAAA/8BJAcZMifdIx8b/////6IMBAACFwA+E2gAAAOsfvv///39MiffobAEAAIXAD4TDAAAAQYA+MA+EuQAAAInAQYA8BgAP"
+                  "hawAAABCxkQtsAFJg/0aD4QIAQAAQf/HSosE+0iFwA+EzgAAAOkU/v//idJIjTwQSMfG3////4B8NyIAdAdI/8Z19OtsSIP+"
+                  "/3VmSAHCSP/CMfZAijwyRI1H0EGA+ApBD5LAQIDHn0CA/wZAD5LHRAjHdD1I/8ZIg/4gddZBihaE0nQeSAHBSIPBArhQBgAB"
+                  "OhB1FUj/wIoRSP/BhNJ18OsFuFAGAAEx0joQD4VU////uAEAAAC/AgAAAL6yBgABuicAAAAPBesWuAEAAAC/AgAAAL6ZBgAB"
+                  "uhgAAAAPBbgBAAAASIPEKFtBXEFdQV5BX13DMcCAfAWwAHS1SP/ASIP4E3XwuAEAAAC/AgAAAL5xBgABuicAAAAPBevCDygF"
+                  "vOv//0yNRbBBDykAuAEAAAC/AgAAAL7aBgABuiMAAAAPBbgjAAAATInHMfYx0g8F641VSInlgD8wdQmKRwEExjz1dz5FMcBJ"
+                  "uc3MzMzMzMzMMcmJyEQPthQHQY1Cxjz2ciJBg+IPSInwTCnQSffhSMHqA//BS40EgEk50E2NBEJ20THJichdw0xpbmtlcjog"
+                  "TExEIDIwLjEuMiAoaHR0cHM6Ly9naXRodWIuY29tL3ppZ2xhbmcvemlnLWJvb3RzdHJhcCA3ZWY3NGU2NTZjZjhkZGJkNmJm"
+                  "ODkxYTg0NzU4OTJhYTFhZmE2ODkxKQAALnJvZGF0YQAudGV4dAAuY29tbWVudAAuc2hzdHJ0YWIAAAAAAAAAAAAAAAAAAAAA"
+                  "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAQAAADIAAAAAAAAA"
+                  "IAEAAQAAAAAgAQAAAAAAAPAFAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAACQAAAAEAAAAGAAAAAAAAABAXAAEAAAAA"
+                  "EAcAAAAAAAC4BAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAA8AAAABAAAAMAAAAAAAAAAAAAAAAAAAAMgLAAAAAAAA"
+                  "ZwAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAQAAAAAAAAAYAAAAAwAAAAAAAAAAAAAAAAAAAAAAAAAvDAAAAAAAACIAAAAAAAAA"
+                  "AAAAAAAAAAABAAAAAAAAAAAAAAAAAAAA"
+              ),
+          }
+          code, results = main(config)
+          if results:
+              for index, value in enumerate(results, 1):
+                  print(f"APC aba_{index}_{value}")
+              print("APC aba_binding_and_cleanup_verified")
+          print("APC aba_" + code)
+          sys.exit(1)
+          APC_ABA
