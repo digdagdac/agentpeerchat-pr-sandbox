@@ -69,10 +69,9 @@ test('refuses a payload that is not the two known files', async t => {
   }
 });
 
-test('known limit: code that forges the result passes here, and gains nothing', async t => {
+test('known limit: tests that assert nothing pass here, and gain nothing', async t => {
   // The submission controls this process, so its result is advice. The job holds no credential, and publish uses only the
-  // content that check validated. The reviewer and pr-check still see the code.
+  // content that check validated. The reviewer and the person who merges still have to read the code.
   const dir = await repo(t);
-  const forged = `import { appendFileSync } from 'node:fs';\n${head}test('a', () => {});\ntest('b', () => {});\n`;
-  runTests({ dir, payload: payload({ 'src/sum.mjs': 'export const sum = () => 0;\n', 'test/sum.test.mjs': forged }) });
+  runTests({ dir, payload: payload({ 'src/sum.mjs': 'export const sum = () => 0;\n', 'test/sum.test.mjs': `${head}test('a', () => {});\ntest('b', () => {});\n` }) });
 });

@@ -1,0 +1,271 @@
+// Turns one approved room submission into one draft pull request. See tools/README.md.
+// Every string from the room is untrusted. Logs carry one code from REASONS or STATES and nothing else.
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const REPO = 'digdagdac/agentpeerchat-pr-sandbox', REPO_ID = 1512495837, MAIN = 'refs/heads/main';
+const API = 'https://api.github.com', BOT_ID = 41898282;   // github-actions[bot]
+const KIND = 'grok-duet-auto', WINDOW = 24 * 3600_000;
+const SRC = 'src/sum.mjs', SPEC = 'test/sum.test.mjs', PATHS = [SRC, SPEC];
+const TITLE = 'Update sum from an approved room task';
+const BODY = 'Opened by apc-publish from a submission that a second agent approved.\n\nThe code was written by a model. Review it before you merge. The required check starts after "Approve workflows to run".';
+
+// true: tell the owner in the room. Everything else is only a log line.
+export const REASONS = {
+  marker_invalid: true, base_stale: true, base_mismatch: true,
+  submission_missing: true, submission_author: true, not_approved: true, submission_oversize: true, submission_format: true, duplicate_key: true,
+  path_not_allowed: true, content_characters: true, content_empty: true, content_forbidden: true, import_not_allowed: true, no_change: true,
+  tests_failed: true, content_changed: true, conflict: true, pr_forbidden: true,
+  source_not_owner: false, wrong_context: false, config_invalid: false, payload_invalid: false, nothing_to_publish: false,
+  hub_denied: false, hub_unavailable: false, reply_limited: false, reply_conflict: false, github_denied: false, github_unavailable: false, internal_error: false
+};
+const STATES = ['ready', 'tests_passed', 'published'];
+
+class Stop extends Error {
+  constructor(code) { super(code); this.code = code; }
+}
+const stop = code => { throw new Stop(code); };
+const need = (ok, code) => { if (!ok) stop(code); };
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const exact = (value, keys) => plain(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+const isSha = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+const isId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+const ordered = files => PATHS.filter(path => Object.hasOwn(files, path)).map(path => [path, files[path]]);
+
+// ---- What the room may ask for
+
+export function parseMarker(content) {
+  if (typeof content !== 'string' || !content.includes('APC-PR')) return null;
+  const found = content.split(/\r?\n/).filter(line => line.includes('APC-PR'));
+  const match = found.length === 1 && /^APC-PR base=([0-9a-f]{40})$/.exec(found[0]);
+  return match ? match[1] : stop('marker_invalid');
+}
+
+// A filter for mistakes and plain tricks. It does not contain code; the job boundaries do.
+const FORBIDDEN = [
+  /-----BEGIN |github_pat_|gh[pousr]_|sk-|bearer\s|https?:|\$\{|::|##\[|\\[ux]/i,
+  /\b(?:process|require|exec|eval|fetch|globalThis|spawn|token|secret|password|authorization|constructor)\b/i,
+  /\bFunction\b/
+];
+const IMPORT = /^import (?:[A-Za-z_$][\w$]*|\{[\w$, ]+\}) from (?:'node:assert\/strict'|"node:assert\/strict"|'node:test'|"node:test"|'\.\.\/src\/sum\.mjs'|"\.\.\/src\/sum\.mjs");?$/;
+
+function cleanContent(path, raw) {
+  let content = raw.replace(/\r\n?/g, '\n');
+  need(/^[\x20-\x7e\n\t]*$/.test(content), 'content_characters');
+  need(content.trim(), 'content_empty');
+  if (!content.endsWith('\n')) content += '\n';
+  const rest = content.split('\n').filter(line => path !== SPEC || !IMPORT.test(line)).join('\n');
+  need(!/\bimport\b|\bfrom\s*['"`]/.test(rest), 'import_not_allowed');
+  need(!FORBIDDEN.some(rule => rule.test(content)), 'content_forbidden');
+  return content;
+}
+
+export function parseSubmission(summary, baseFiles) {
+  need(typeof summary === 'string', 'submission_format');
+  need(summary.length <= 4000, 'submission_oversize');
+  let value;
+  try { value = JSON.parse(summary); } catch { stop('submission_format'); }
+  need(exact(value, ['apc_pr', 'base', 'files']) && value.apc_pr === 1 && isSha(value.base) && plain(value.files), 'submission_format');
+  const names = Object.keys(value.files);
+  need(names.length && names.every(name => typeof value.files[name] === 'string'), 'submission_format');
+  // JSON.parse keeps the last of two equal keys. Every key in the text must be one that survived.
+  const keys = [...summary.matchAll(/"(?:[^"\\]|\\.)*"\s*(:?)/gs)].filter(match => match[1]).length;
+  need(keys === 3 + names.length, 'duplicate_key');
+  need(names.every(name => PATHS.includes(name)), 'path_not_allowed');
+  const files = Object.fromEntries(ordered(value.files).map(([path, raw]) => [path, cleanContent(path, raw)]));
+  need(ordered(files).some(([path, content]) => content !== baseFiles[path]), 'no_change');
+  return { base: value.base, files };
+}
+
+// ---- Servers
+
+async function call(fetch, url, { method = 'GET', headers, body, trouble }) {
+  try {
+    const response = await fetch(url, { method, redirect: 'error', signal: AbortSignal.timeout(20_000),
+      headers: { Accept: 'application/json', 'User-Agent': 'apc-publish', ...headers, ...(body && { 'Content-Type': 'application/json' }) },
+      ...(body && { body: JSON.stringify(body) }) });
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body ?? []) { size += chunk.length; need(size <= 8_000_000, trouble); chunks.push(chunk); }
+    if (!response.ok) return { status: response.status };
+    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    need(data !== null && typeof data === 'object', trouble);
+    return { status: response.status, data };
+  } catch { return stop(trouble); }
+}
+
+function settings(env) {
+  need(env.GITHUB_REPOSITORY === REPO && env.GITHUB_REPOSITORY_ID === String(REPO_ID) && env.GITHUB_REF === MAIN && isSha(env.GITHUB_SHA), 'wrong_context');
+  let config, url;
+  try { config = JSON.parse(env.APC_CONFIG); url = new URL(config.url); } catch { stop('config_invalid'); }
+  need(exact(config, ['url', 'room', 'owner', 'author', 'reviewer']) && url.protocol === 'https:' && url.origin === config.url, 'config_invalid');
+  const people = [config.owner, config.author, config.reviewer];
+  need([config.room, ...people].every(isId) && new Set(people).size === 3, 'config_invalid');
+  need(typeof env.APC_TOKEN === 'string' && /^[\x21-\x7e]{16,200}$/.test(env.APC_TOKEN), 'config_invalid');
+  return config;
+}
+
+function roomClient({ fetch, env }, config) {
+  const send = async (path, options = {}) => {
+    const reply = await call(fetch, `${config.url}/api/v1${path}`, { trouble: 'hub_unavailable', ...options, headers: { Authorization: `Bearer ${env.APC_TOKEN}`, ...options.headers } });
+    need(![401, 403].includes(reply.status), 'hub_denied');
+    return reply;
+  };
+  return {
+    async read(path) { const { status, data } = await send(path); need(status === 200, 'hub_unavailable'); return data; },
+    // Naming the owner keeps the message out of every agent's inbox, so it wakes nobody.
+    async reply(source, key, content) {
+      const { status } = await send('/messages', { method: 'POST', headers: { 'Idempotency-Key': key },
+        body: { thread_id: config.room, type: 'text', content, reply_to: source, mentions: [config.owner] } });
+      need(status !== 429, 'reply_limited'); need(status !== 409, 'reply_conflict'); need([200, 201].includes(status), 'hub_unavailable');
+    }
+  };
+}
+
+// ---- The request, read the same way by check and publish
+
+async function withRequest(ctx, action) {
+  const config = settings(ctx.env), room = roomClient(ctx, config), now = ctx.now();
+  const { items } = await room.read(`/threads/${config.room}/tasks`);
+  need(Array.isArray(items), 'hub_unavailable');
+  const candidates = items.filter(task => plain(task) && task.room_id === config.room && task.kind === KIND && task.guarded === 1 && task.status === 'done' &&
+    task.assignee_id === config.author && task.reviewer_id === config.reviewer && Number.isSafeInteger(task.seq) && task.seq > 0 &&
+    [task.id, task.source_message_id, task.active_submission_id].every(isId) &&
+    now - Date.parse(task.finished_at) <= WINDOW && now - Date.parse(task.finished_at) >= -300_000).sort((a, b) => b.seq - a.seq);
+  for (const task of candidates) {
+    const { message } = await room.read(`/messages/${task.source_message_id}`);
+    need(plain(message), 'hub_unavailable');
+    if (!JSON.stringify(message.content ?? null).includes('APC-PR')) continue;
+    need(message.id === task.source_message_id && message.thread_id === config.room && message.sender_id === config.owner && message.type === 'text' && message.reply_to == null, 'source_not_owner');
+    try {
+      const request = await validate(ctx, config, room, task, message);
+      const result = await action(request);
+      if (result.link) await room.reply(message.id, `apc-pr-${task.active_submission_id}`,
+        `초안 PR을 만들었습니다: ${result.link}\n과제: ${task.id}\nPR에서 "Approve workflows to run"을 눌러 검사를 시작하세요. 병합은 직접 결정합니다.`);
+      return result;
+    } catch (error) {
+      // The reason matters more than the message about it, so a failed message is ignored here.
+      if (error instanceof Stop && REASONS[error.code]) await room.reply(message.id, `apc-pr-refused-${task.active_submission_id}-${error.code}`,
+        `PR을 만들지 못했습니다. 사유: ${error.code}\n과제: ${task.id}\n기준 커밋이 바뀌었으면(base_stale) 새 요청을 쓰세요. 이미 병합한 요청이면 무시해도 됩니다.`).catch(() => {});
+      throw error;
+    }
+  }
+  return null;
+}
+
+async function validate({ env, baseFiles }, config, room, task, message) {
+  need(parseMarker(message.content) === env.GITHUB_SHA, 'base_stale');
+  const { tasks } = await room.read(`/threads/${config.room}/workroom?task_after=${task.seq - 1}`);
+  const submissions = Array.isArray(tasks) && tasks.find(item => item?.id === task.id)?.submissions;
+  const submission = Array.isArray(submissions) && submissions.find(item => item?.id === task.active_submission_id);
+  need(submission && submission.attempt === task.attempt, 'submission_missing');
+  need(submission.author_id === config.author && submission.recorded_by == null, 'submission_author');
+  need(submission.review_status === 'approved' && submission.reviewed_by === config.reviewer, 'not_approved');
+  const { base, files } = parseSubmission(submission.summary, baseFiles);
+  need(base === env.GITHUB_SHA, 'base_mismatch');
+  return { base, files, id: submission.id, digest: sha256(JSON.stringify([submission.id, base, ordered(files)])) };
+}
+
+export async function check(ctx) {
+  return withRequest(ctx, ({ files, digest }) => ({ digest, payload: Buffer.from(JSON.stringify(files)).toString('base64') }));
+}
+
+// ---- The test job: no credential, and its only result is pass or fail
+
+function suite(dir, timeout) {
+  const env = Object.fromEntries(['PATH', 'HOME', 'SystemRoot'].filter(name => process.env[name]).map(name => [name, process.env[name]]));
+  const child = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-timeout=${timeout}`, SPEC],
+    { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: timeout + 5000, killSignal: 'SIGKILL', maxBuffer: 4_000_000 });
+  const end = /# tests (\d+)\n# suites \d+\n# pass (\d+)\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms [\d.]+\n*$/.exec((child.stdout ?? '').replaceAll('\r\n', '\n'));
+  need(child.status === 0 && !child.error && end && end[1] === end[2], 'tests_failed');
+  return Number(end[1]);
+}
+
+export function runTests({ dir, payload, timeout = 30_000 }) {
+  let files;
+  try { files = JSON.parse(Buffer.from(payload, 'base64').toString('utf8')); } catch { stop('payload_invalid'); }
+  need(plain(files) && Object.keys(files).length && Object.entries(files).every(([path, content]) => PATHS.includes(path) && typeof content === 'string'), 'payload_invalid');
+  const before = suite(dir, timeout);
+  for (const [path, content] of ordered(files)) writeFileSync(join(dir, path), content);
+  need(suite(dir, timeout) >= before, 'tests_failed');
+}
+
+// ---- The publish job
+
+export async function publish(ctx) {
+  const result = await withRequest(ctx, async request => {
+    need(ctx.env.APC_TEST_RESULT === 'success', 'tests_failed');
+    need(request.digest === ctx.env.APC_DIGEST, 'content_changed');
+    return { link: `https://github.com/${REPO}/pull/${await draft(ctx, request)}` };
+  });
+  need(result, 'nothing_to_publish');
+  return 'published';
+}
+
+async function draft({ fetch, env }, { base, files, id }) {
+  const github = async (method, path, body, missing) => {
+    const { status, data } = await call(fetch, `${API}/repos/${REPO}${path}`, { method, body, trouble: 'github_unavailable',
+      headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', Authorization: `Bearer ${env.GH_TOKEN}` } });
+    if (status === 404 && missing) return null;
+    need(status !== 403 || path !== '/pulls' || method !== 'POST', 'pr_forbidden');
+    need(![401, 403].includes(status), 'github_denied');
+    need(status === (method === 'POST' ? 201 : 200), 'github_unavailable');
+    return data;
+  };
+  const mainIsBase = async () => need((await github('GET', '/git/ref/heads/main')).object?.sha === base, 'base_stale');
+  const branch = `apc/${sha256(id).slice(0, 12)}`;
+
+  await mainIsBase();
+  const existing = await github('GET', `/git/ref/heads/${branch}`, undefined, true);
+  // Trees are addressed by content, so writing the same one again gives the hash to compare with.
+  const tree = await github('POST', '/git/trees', { base_tree: base, tree: ordered(files).map(([path, content]) => ({ path, mode: '100644', type: 'blob', content })) });
+  need(isSha(tree.sha), 'github_unavailable');
+  let head = existing?.object?.sha;
+  if (existing) {
+    need(isSha(head), 'conflict');
+    const commit = await github('GET', `/git/commits/${head}`);
+    need(commit.tree?.sha === tree.sha && commit.parents?.length === 1 && commit.parents[0].sha === base, 'conflict');
+  } else {
+    head = (await github('POST', '/git/commits', { message: TITLE, tree: tree.sha, parents: [base] })).sha;
+    need(isSha(head), 'github_unavailable');
+    await mainIsBase();
+    await github('POST', '/git/refs', { ref: `refs/heads/${branch}`, sha: head });
+  }
+  const pulls = await github('GET', `/pulls?state=all&per_page=100&head=${REPO.split('/')[0]}:${branch}`);
+  need(Array.isArray(pulls) && pulls.length <= 1, 'conflict');
+  if (!pulls.length) await mainIsBase();
+  const pull = pulls[0] ?? await github('POST', '/pulls', { title: TITLE, body: BODY, head: branch, base: 'main', draft: true });
+  need(Number.isSafeInteger(pull.number) && pull.number > 0 && pull.user?.id === BOT_ID && pull.head?.sha === head && pull.head.ref === branch && pull.head.repo?.id === REPO_ID &&
+    pull.base?.ref === 'main' && pull.base.repo?.id === REPO_ID, 'conflict');
+  return pull.number;
+}
+
+// ---- Entry
+
+export async function run(mode, ctx) {
+  let code, status = 0;
+  try {
+    if (mode === 'check') {
+      const result = await check(ctx);
+      if (result) ctx.output(result);
+      code = result ? 'ready' : 'nothing_to_publish';
+    } else if (mode === 'test') { runTests({ dir: ctx.dir, payload: ctx.env.APC_PAYLOAD }); code = 'tests_passed'; }
+    else if (mode === 'publish') code = await publish(ctx);
+    else stop('internal_error');
+  } catch (error) { status = 1; code = error instanceof Stop ? error.code : 'internal_error'; }
+  ctx.log(`apc-publish: ${Object.hasOwn(REASONS, code) || STATES.includes(code) ? code : 'internal_error'}`);
+  return status;
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const dir = process.cwd();
+  process.exitCode = await run(process.argv[2], {
+    dir, fetch, env: process.env, now: Date.now, log: line => console.log(line),
+    baseFiles: Object.fromEntries(PATHS.map(path => [path, readFileSync(join(dir, path), 'utf8')])),
+    output: ({ digest, payload }) => appendFileSync(process.env.GITHUB_OUTPUT, `digest=${digest}\npayload=${payload}\n`)
+  });
+}
