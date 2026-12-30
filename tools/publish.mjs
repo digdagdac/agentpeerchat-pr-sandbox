@@ -19,7 +19,7 @@ export const REASONS = {
   submission_missing: true, submission_author: true, not_approved: true, submission_oversize: true, submission_format: true, duplicate_key: true,
   path_not_allowed: true, content_characters: true, content_empty: true, content_forbidden: true, import_not_allowed: true, no_change: true,
   tests_failed: true, content_changed: true, conflict: true, pr_forbidden: true,
-  source_not_owner: false, wrong_context: false, config_invalid: false, payload_invalid: false, nothing_to_publish: false,
+  source_not_owner: false, wrong_context: false, config_invalid: false, wrong_identity: false, payload_invalid: false, nothing_to_publish: false,
   hub_denied: false, hub_unavailable: false, reply_limited: false, reply_conflict: false, github_denied: false, github_unavailable: false, internal_error: false
 };
 const STATES = ['ready', 'tests_passed', 'published'];
@@ -130,6 +130,9 @@ function roomClient({ fetch, env }, config) {
 
 async function withRequest(ctx, action) {
   const config = settings(ctx.env), room = roomClient(ctx, config), now = ctx.now();
+  // An owner key would work everywhere, so a key pasted for the wrong identity must not pass unnoticed.
+  const { principal } = await room.read('/me');
+  need(principal?.kind === 'agent' && ![config.owner, config.author, config.reviewer].includes(principal.id), 'wrong_identity');
   const { items } = await room.read(`/threads/${config.room}/tasks`);
   need(Array.isArray(items), 'hub_unavailable');
   const candidates = items.filter(task => plain(task) && task.room_id === config.room && task.kind === KIND && task.guarded === 1 && task.status === 'done' &&

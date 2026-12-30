@@ -84,17 +84,24 @@ test('check stops when run from elsewhere or configured wrongly, before any requ
   }
 });
 
+test('check stops when the key belongs to a person or to one of the two agents', async () => {
+  for (const me of [{ id: 'hum_x', kind: 'human' }, { id: f.config.owner, kind: 'owner' }, { id: f.config.author, kind: 'agent' }, { id: f.config.reviewer, kind: 'agent' }, undefined]) {
+    const hub = f.mockHub(); hub.me = me;
+    await stops(check(checkCtx(hub)), 'wrong_identity'); assert.equal(hub.log.length, 1);
+  }
+});
+
 test('check fails closed on server trouble and on unsafe identifiers', async () => {
-  const forced = async (response, code) => { const hub = f.mockHub(); hub.override = () => response(); await stops(check(checkCtx(hub)), code); };
+  const forced = async (response, code) => { const hub = f.mockHub(); hub.override = (m, path) => path.endsWith('/me') ? null : response(); await stops(check(checkCtx(hub)), code); };
   await forced(() => new Response('{}', { status: 401 }), 'hub_denied');
   await forced(() => new Response('{}', { status: 403 }), 'hub_denied');
   await forced(() => new Response('{}', { status: 500 }), 'hub_unavailable');
   await forced(() => new Response('<html>', { status: 200 }), 'hub_unavailable');
   await forced(() => new Response('{"items":1}', { status: 200 }), 'hub_unavailable');
-  await forced(() => new Response(`{"items":"${'x'.repeat(9_000_000)}"}`, { status: 200 }), 'hub_unavailable');
+  await forced(() => new Response(`{"items":[],"pad":"${'x'.repeat(9_000_000)}"}`, { status: 200 }), 'hub_unavailable');
   await forced(() => { throw TypeError('fetch failed'); }, 'hub_unavailable');
   for (const task of [{ source_message_id: '../../me' }, { active_submission_id: 'sub/../x' }, { id: 'a\r\nb' }, { seq: 1.5 }]) {
-    const hub = f.mockHub({ task }); assert.equal(await check(checkCtx(hub)), null); assert.equal(hub.log.length, 1);
+    const hub = f.mockHub({ task }); assert.equal(await check(checkCtx(hub)), null); assert.equal(hub.log.length, 2);
   }
 });
 

@@ -49,7 +49,7 @@ const reply = (status, data) => new Response(data === undefined ? null : JSON.st
 
 export function mockHub({ summary = answer(), task = {}, submission = {}, message = {}, tasks } = {}) {
   const hub = {
-    log: [], posts: new Map(), lose: null, override: null,
+    log: [], posts: new Map(), lose: null, override: null, me: { id: 'agt_publisher', kind: 'agent' },
     task: {
       id: 'tsk_one', seq: 7, room_id: config.room, kind: 'grok-duet-auto', status: 'done', guarded: 1, attempt: 1,
       assignee_id: config.author, reviewer_id: config.reviewer, active_submission_id: 'sub_one', source_message_id: 'msg_one',
@@ -67,6 +67,7 @@ export function mockHub({ summary = answer(), task = {}, submission = {}, messag
     if (init.headers.Authorization !== `Bearer ${HUB_TOKEN}`) return reply(401, { error: { code: 'unauthorized' } });
     const forced = hub.override?.(method, pathname);
     if (forced) return forced;
+    if (pathname === '/api/v1/me') return reply(200, { principal: hub.me });
     if (pathname === `/api/v1/threads/${config.room}/tasks`) return reply(200, { items: tasks?.map(t => ({ ...hub.task, ...t })) ?? [hub.task] });
     if (pathname === `/api/v1/threads/${config.room}/workroom`) {
       if (searchParams.get('task_after') !== String(hub.task.seq - 1)) return reply(200, { tasks: [] });
