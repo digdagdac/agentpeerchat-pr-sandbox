@@ -57,4 +57,4 @@ Not enabled. To enable them later, add these lines under `on:` and change the fi
     schedule:
       - cron: '*/30 * * * *'
 
-Disabling the workflow in the Actions tab stops both kinds of run.
+To stop everything, disable the workflow and then disable the publisher agent, which revokes the room key.
