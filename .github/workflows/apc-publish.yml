@@ -1,0 +1,91 @@
+# One approved room submission becomes one draft pull request. See tools/README.md.
+name: Publish an approved room submission
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: apc-publish
+  cancel-in-progress: false
+
+jobs:
+  # Reads the room. Holds the room key. Runs no submitted code and cannot write to this repository.
+  check:
+    if: github.ref == 'refs/heads/main' && github.repository_id == '1512495837'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    environment:
+      name: apc-publisher
+      deployment: false
+    outputs:
+      digest: ${{ steps.check.outputs.digest }}
+      payload: ${{ steps.check.outputs.payload }}
+    steps:
+      - name: Fetch this main commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git fetch --quiet --no-tags --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Check the approved submission
+        id: check
+        env:
+          APC_TOKEN: ${{ secrets.APC_PUBLISHER_TOKEN }}
+          APC_CONFIG: ${{ secrets.APC_PUBLISHER_CONFIG }}
+        run: node tools/publish.mjs check
+
+  # Runs submitted code. Holds no key, secret or Environment. Only its pass or fail leaves this job.
+  test:
+    needs: check
+    if: needs.check.outputs.digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    steps:
+      - name: Fetch this main commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git fetch --quiet --no-tags --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Test the submitted files
+        env:
+          APC_PAYLOAD: ${{ needs.check.outputs.payload }}
+        run: node tools/publish.mjs test
+
+  # Writes. Runs no submitted code, reads the room again and takes only a hash and a result from the other jobs.
+  publish:
+    needs: [check, test]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.digest != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: write
+      pull-requests: write
+    environment:
+      name: apc-publisher
+      deployment: false
+    steps:
+      - name: Fetch this main commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git fetch --quiet --no-tags --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Open or find the draft pull request
+        env:
+          APC_TOKEN: ${{ secrets.APC_PUBLISHER_TOKEN }}
+          APC_CONFIG: ${{ secrets.APC_PUBLISHER_CONFIG }}
+          APC_DIGEST: ${{ needs.check.outputs.digest }}
+          APC_TEST_RESULT: ${{ needs.test.result }}
+          GH_TOKEN: ${{ github.token }}
+        run: node tools/publish.mjs publish
