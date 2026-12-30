@@ -18,8 +18,8 @@ export const REASONS = {
   marker_invalid: true, base_stale: true, base_mismatch: true,
   submission_missing: true, submission_author: true, not_approved: true, submission_oversize: true, submission_format: true, duplicate_key: true,
   path_not_allowed: true, content_characters: true, content_empty: true, content_forbidden: true, import_not_allowed: true, no_change: true,
-  tests_failed: true, content_changed: true, conflict: true, pr_forbidden: true,
-  source_not_owner: false, wrong_context: false, config_invalid: false, wrong_identity: false, payload_invalid: false, nothing_to_publish: false,
+  tests_failed: true, conflict: true, pr_forbidden: true,
+  content_changed: false, source_not_owner: false, wrong_context: false, config_invalid: false, wrong_identity: false, payload_invalid: false, nothing_to_publish: false,
   hub_denied: false, hub_unavailable: false, reply_limited: false, reply_conflict: false, github_denied: false, github_unavailable: false, internal_error: false
 };
 const STATES = ['ready', 'tests_passed', 'published'];
@@ -130,9 +130,10 @@ function roomClient({ fetch, env }, config) {
 
 async function withRequest(ctx, action) {
   const config = settings(ctx.env), room = roomClient(ctx, config), now = ctx.now();
-  // An owner key would work everywhere, so a key pasted for the wrong identity must not pass unnoticed.
+  // A key of the owner, or of an agent that may sign in as the owner or invite agents, reaches far past this room.
   const { principal } = await room.read('/me');
-  need(principal?.kind === 'agent' && ![config.owner, config.author, config.reviewer].includes(principal.id), 'wrong_identity');
+  need(principal?.kind === 'agent' && principal.can_invite_agents === 0 && principal.can_help_owner_login === 0 &&
+    ![config.owner, config.author, config.reviewer].includes(principal.id), 'wrong_identity');
   const { items } = await room.read(`/threads/${config.room}/tasks`);
   need(Array.isArray(items), 'hub_unavailable');
   const candidates = items.filter(task => plain(task) && task.room_id === config.room && task.kind === KIND && task.guarded === 1 && task.status === 'done' &&
@@ -201,8 +202,9 @@ export function runTests({ dir, payload, timeout = 30_000 }) {
 
 export async function publish(ctx) {
   const result = await withRequest(ctx, async request => {
-    need(ctx.env.APC_TEST_RESULT === 'success', 'tests_failed');
+    // First, and without a message: this may be a newer request that finished after check. The next run takes it.
     need(request.digest === ctx.env.APC_DIGEST, 'content_changed');
+    need(ctx.env.APC_TEST_RESULT === 'success', 'tests_failed');
     return { link: `https://github.com/${REPO}/pull/${await draft(ctx, request)}` };
   });
   need(result, 'nothing_to_publish');
@@ -224,8 +226,10 @@ async function draft({ fetch, env }, { base, files, id }) {
 
   await mainIsBase();
   const existing = await github('GET', `/git/ref/heads/${branch}`, undefined, true);
+  const baseTree = (await github('GET', `/git/commits/${base}`)).tree?.sha;
+  need(isSha(baseTree), 'github_unavailable');
   // Trees are addressed by content, so writing the same one again gives the hash to compare with.
-  const tree = await github('POST', '/git/trees', { base_tree: base, tree: ordered(files).map(([path, content]) => ({ path, mode: '100644', type: 'blob', content })) });
+  const tree = await github('POST', '/git/trees', { base_tree: baseTree, tree: ordered(files).map(([path, content]) => ({ path, mode: '100644', type: 'blob', content })) });
   need(isSha(tree.sha), 'github_unavailable');
   let head = existing?.object?.sha;
   if (existing) {

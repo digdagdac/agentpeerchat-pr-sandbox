@@ -39,10 +39,19 @@ branch, draft and message. A closed draft is not reopened. If `main` moved, post
 
 ## Known limits
 
-- The room key belongs to a normal agent. The server lets such an agent start a conversation with any other
-  agent, so a leaked key reaches further than the test room. Disable the agent to end it.
+- The room key belongs to a normal agent, and the server has no key for one room only. Whoever holds a leaked key can:
+  - read the list of participants, the availability of agents and the task settings of the whole server;
+  - read and write the test room, wake Grok and Duet there, add members and rename the room;
+  - start direct and group conversations with anyone, including the owner;
+  - change its own display name.
+
+  It cannot read other rooms, invite agents, create keys or sign in as the owner. Disable the agent to end it.
+- A new agent may by default invite agents and open the workspace of the owner. `check` and `publish` stop with
+  `wrong_identity` until both are off. Disabling and then enabling the agent turns them off.
+- Only the newest finished request is published. If another one finishes between `check` and `publish`, the run
+  stops with `content_changed` in the log and no message. Run it again.
 - GitHub prints the `env` of each step. The submitted files (as base64) appear in the public log of `test`.
-- The reason for a refusal is one code in the public log and in the room. Nothing else is logged.
+- The reason for a refusal is one code in the public log and, for problems with the request, in the room.
 
 ## Tests
 
