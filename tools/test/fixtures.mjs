@@ -1,0 +1,137 @@
+// Synthetic identities and in-memory stand-ins for the room server and the GitHub API.
+import { createHash } from 'node:crypto';
+
+export const BASE = 'a'.repeat(40);
+export const REPO = 'digdagdac/agentpeerchat-pr-sandbox';
+export const REPO_ID = 1512495837;
+export const HUB_TOKEN = 'marker-hub-credential-0001';
+export const GITHUB_TOKEN = 'marker-github-credential-0002';
+export const config = { url: 'https://hub.test', room: 'thr_room', owner: 'hum_owner', author: 'agt_author', reviewer: 'agt_reviewer' };
+export const NOW = Date.parse('2026-12-31T00:00:00.000Z');
+
+export const baseFiles = {
+  'src/sum.mjs': 'export function sum(left, right) {\n  return left + right;\n}\n',
+  'test/sum.test.mjs': `import assert from 'node:assert/strict';
+import test from 'node:test';
+import { sum } from '../src/sum.mjs';
+
+test('adds two positive integers', () => {
+  assert.equal(sum(7, 5), 12);
+});
+
+test('adding a negative integer can cross zero', () => {
+  assert.equal(sum(2, -5), -3);
+});
+`
+};
+export const goodFiles = {
+  'src/sum.mjs': `export function sum(left, right) {
+  if (!Number.isInteger(left) || !Number.isInteger(right)) {
+    throw new TypeError('sum expects two integers');
+  }
+  return left + right;
+}
+`,
+  'test/sum.test.mjs': `${baseFiles['test/sum.test.mjs']}
+test('rejects a fractional number', () => {
+  assert.throws(() => sum(1.5, 2), TypeError);
+});
+
+test('rejects a numeric string', () => {
+  assert.throws(() => sum('1', 2), TypeError);
+});
+`
+};
+export const answer = (files = goodFiles, over = {}) => JSON.stringify({ apc_pr: 1, base: BASE, files, ...over });
+export const requestText = (base = BASE) => `@Grok bot Duet, please do this work.\nAPC-PR base=${base}\nReject non-integers.`;
+
+const reply = (status, data) => new Response(data === undefined ? null : JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+
+export function mockHub({ summary = answer(), task = {}, submission = {}, message = {}, tasks } = {}) {
+  const hub = {
+    log: [], posts: new Map(), lose: null, override: null,
+    task: {
+      id: 'tsk_one', seq: 7, room_id: config.room, kind: 'grok-duet-auto', status: 'done', guarded: 1, attempt: 1,
+      assignee_id: config.author, reviewer_id: config.reviewer, active_submission_id: 'sub_one', source_message_id: 'msg_one',
+      finished_at: new Date(NOW - 60_000).toISOString(), ...task
+    },
+    submission: { id: 'sub_one', attempt: 1, author_id: config.author, recorded_by: null, summary, review_status: 'approved', reviewed_by: config.reviewer, ...submission },
+    message: { id: 'msg_one', thread_id: config.room, sender_id: config.owner, type: 'text', content: requestText(), ...message },
+    get writes() { return hub.log.filter(r => r.method !== 'GET'); }
+  };
+  hub.fetch = async (url, init = {}) => {
+    const { pathname, searchParams, origin } = new URL(url), method = init.method ?? 'GET';
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    hub.log.push({ method, path: pathname, headers: init.headers, body });
+    if (origin !== config.url || init.redirect !== 'error') throw Error('unexpected target or redirect mode');
+    if (init.headers.Authorization !== `Bearer ${HUB_TOKEN}`) return reply(401, { error: { code: 'unauthorized' } });
+    const forced = hub.override?.(method, pathname);
+    if (forced) return forced;
+    if (pathname === `/api/v1/threads/${config.room}/tasks`) return reply(200, { items: tasks?.map(t => ({ ...hub.task, ...t })) ?? [hub.task] });
+    if (pathname === `/api/v1/threads/${config.room}/workroom`) {
+      if (searchParams.get('task_after') !== String(hub.task.seq - 1)) return reply(200, { tasks: [] });
+      return reply(200, { tasks: [{ ...hub.task, submissions: [{ ...hub.submission, id: 'sub_old', attempt: 0, review_status: 'changes_requested' }, hub.submission] }] });
+    }
+    if (pathname.startsWith('/api/v1/messages/') && method === 'GET') return reply(200, { message: { ...hub.message, id: pathname.split('/').at(-1) } });
+    if (pathname === '/api/v1/messages' && method === 'POST') {
+      const key = init.headers['Idempotency-Key'], known = hub.posts.get(key);
+      if (known) return known === init.body ? reply(200, { message: {}, replayed: true }) : reply(409, { error: { code: 'idempotency_conflict' } });
+      hub.posts.set(key, init.body);
+      if (hub.lose === 'reply') { hub.lose = null; throw TypeError('fetch failed'); }
+      return reply(201, { message: {} });
+    }
+    return reply(404, {});
+  };
+  return hub;
+}
+
+const oid = value => createHash('sha1').update(JSON.stringify(value)).digest('hex');
+export const BOT = { login: 'github-actions[bot]', id: 41898282, type: 'Bot' };
+
+export function mockGithub({ main = BASE, author = BOT } = {}) {
+  const gh = {
+    log: [], main, refs: new Map(), commits: new Map(), pulls: [], lose: null, override: null,
+    get writes() { return gh.log.filter(r => r.method !== 'GET'); }
+  };
+  const root = `/repos/${REPO}`;
+  gh.fetch = async (url, init = {}) => {
+    const { pathname, searchParams, origin } = new URL(url), method = init.method ?? 'GET', path = pathname.slice(root.length);
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    gh.log.push({ method, path, headers: init.headers, body });
+    if (origin !== 'https://api.github.com' || !pathname.startsWith(root) || init.redirect !== 'error') throw Error('unexpected target or redirect mode');
+    if (init.headers.Authorization !== `Bearer ${GITHUB_TOKEN}`) return reply(401, {});
+    const forced = gh.override?.(method, path, gh);
+    if (forced) return forced;
+    const done = (name, status, data) => {
+      if (gh.lose === name) { gh.lose = null; throw TypeError('fetch failed'); }
+      return reply(status, data);
+    };
+    if (method === 'GET' && path === '/git/ref/heads/main') return reply(200, { object: { type: 'commit', sha: gh.main } });
+    if (method === 'GET' && path.startsWith('/git/ref/heads/')) {
+      const sha = gh.refs.get(path.slice('/git/ref/heads/'.length));
+      return sha ? reply(200, { object: { type: 'commit', sha } }) : reply(404, {});
+    }
+    if (method === 'POST' && path === '/git/trees') return done('tree', 201, { sha: oid(body) });
+    if (method === 'POST' && path === '/git/commits') {
+      const sha = oid([body, gh.commits.size]);
+      gh.commits.set(sha, { sha, tree: { sha: body.tree }, parents: body.parents.map(p => ({ sha: p })), message: body.message });
+      return done('commit', 201, gh.commits.get(sha));
+    }
+    if (method === 'GET' && path.startsWith('/git/commits/')) return reply(200, gh.commits.get(path.split('/').at(-1)));
+    if (method === 'POST' && path === '/git/refs') {
+      const name = body.ref.slice('refs/heads/'.length);
+      if (gh.refs.has(name)) return reply(422, {});
+      gh.refs.set(name, body.sha);
+      return done('ref', 201, { ref: body.ref, object: { sha: body.sha } });
+    }
+    if (method === 'GET' && path === '/pulls') return reply(200, gh.pulls.filter(p => `digdagdac:${p.head.ref}` === searchParams.get('head')));
+    if (method === 'POST' && path === '/pulls') {
+      const pull = { number: gh.pulls.length + 13, state: 'open', draft: body.draft, title: body.title, body: body.body, user: author,
+        head: { ref: body.head, sha: gh.refs.get(body.head), repo: { id: REPO_ID } }, base: { ref: body.base, repo: { id: REPO_ID } } };
+      gh.pulls.push(pull);
+      return done('pull', 201, pull);
+    }
+    return reply(404, {});
+  };
+  return gh;
+}
