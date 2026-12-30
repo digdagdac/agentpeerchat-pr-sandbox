@@ -91,6 +91,16 @@ test('check stops when the key belongs to a person or to one of the two agents',
   }
 });
 
+test('check and publish stop when the key can invite agents or open the owner’s workspace', async () => {
+  for (const flag of ['can_invite_agents', 'can_help_owner_login']) for (const value of [1, undefined, null, '0', false, true]) {
+    const hub = f.mockHub(), gh = f.mockGithub(), digest = await digestOf(hub);
+    hub.me[flag] = value; hub.log.length = 0;
+    await stops(check(checkCtx(hub)), 'wrong_identity');
+    await stops(publish(publishCtx(hub, gh, digest)), 'wrong_identity');
+    assert.deepEqual([hub.log.length, hub.writes.length, gh.log.length], [2, 0, 0], `${flag} ${value}`);
+  }
+});
+
 test('check fails closed on server trouble and on unsafe identifiers', async () => {
   const forced = async (response, code) => { const hub = f.mockHub(); hub.override = (m, path) => path.endsWith('/me') ? null : response(); await stops(check(checkCtx(hub)), code); };
   await forced(() => new Response('{}', { status: 401 }), 'hub_denied');
@@ -110,7 +120,7 @@ test('publish makes one commit, one branch, one draft and one reply', async () =
   assert.equal(await publish(publishCtx(hub, gh, digest)), 'published');
   assert.deepEqual(gh.writes.map(r => r.path), ['/git/trees', '/git/commits', '/git/refs', '/pulls']);
   const [tree, commit, ref, pull] = gh.writes.map(r => r.body);
-  assert.deepEqual(tree, { base_tree: f.BASE, tree: Object.entries(f.goodFiles).map(([path, content]) => ({ path, mode: '100644', type: 'blob', content })) });
+  assert.deepEqual(tree, { base_tree: f.BASE_TREE, tree: Object.entries(f.goodFiles).map(([path, content]) => ({ path, mode: '100644', type: 'blob', content })) });
   assert.deepEqual(commit.parents, [f.BASE]);
   assert.match(ref.ref.slice('refs/heads/'.length), BRANCH);
   assert.deepEqual([pull.draft, pull.base, pull.head], [true, 'main', ref.ref.slice('refs/heads/'.length)]);
@@ -169,10 +179,27 @@ test('publish refuses when the test job did not succeed, without contacting GitH
   }
 });
 
-test('publish refuses content that differs from what check approved', async () => {
-  await refusedAtPublish(hub => { hub.submission.summary = f.answer({ 'src/sum.mjs': 'export const sum = 1;\n' }); }, 'content_changed');
-  await refusedAtPublish(null, 'content_changed', { env: { APC_DIGEST: '0'.repeat(64) } });
-  await refusedAtPublish(null, 'content_changed', { env: { APC_DIGEST: '' } });
+test('publish stops before a write when the tree of the base commit is missing or malformed', async () => {
+  for (const tree of [undefined, null, {}, { sha: 'x' }, { sha: f.BASE_TREE.toUpperCase().replace('7', 'G') }])
+    await refusedAtPublish((hub, gh) => { gh.override = (m, p) => p === `/git/commits/${f.BASE}` ? new Response(JSON.stringify({ sha: f.BASE, tree })) : null; }, 'github_unavailable', { replies: 0 });
+});
+
+test('a newer request that finishes after check gets no refusal and is published by the next run', async () => {
+  for (const APC_TEST_RESULT of ['success', 'failure']) {
+    const hub = f.mockHub(), gh = f.mockGithub(), first = await digestOf(hub);
+    hub.task = { ...hub.task, id: 'tsk_two', seq: 8, active_submission_id: 'sub_two', source_message_id: 'msg_two' };
+    hub.submission = { ...hub.submission, id: 'sub_two' };
+    await stops(publish(publishCtx(hub, gh, first, { APC_TEST_RESULT })), 'content_changed');
+    assert.deepEqual([hub.writes.length, gh.log.length], [0, 0], 'nothing is said about a request that was not tested');
+    assert.equal(await publish(publishCtx(hub, gh, await digestOf(hub))), 'published');
+    assert.deepEqual([...hub.posts.keys()], ['apc-pr-sub_two']);
+  }
+});
+
+test('publish refuses content that differs from what check approved, without a message', async () => {
+  await refusedAtPublish(hub => { hub.submission.summary = f.answer({ 'src/sum.mjs': 'export const sum = 1;\n' }); }, 'content_changed', { replies: 0 });
+  await refusedAtPublish(null, 'content_changed', { env: { APC_DIGEST: '0'.repeat(64) }, replies: 0 });
+  await refusedAtPublish(null, 'content_changed', { env: { APC_DIGEST: '' }, replies: 0 });
 });
 
 test('publish refuses when the task changed after check', async () => {

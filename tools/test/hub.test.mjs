@@ -97,6 +97,7 @@ const contextFor = (thread, github, env = {}) => ({
   env: { GITHUB_REPOSITORY: REPO, GITHUB_REPOSITORY_ID: String(REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: BASE, GH_TOKEN: GITHUB_TOKEN, APC_TOKEN: keys.publisher, APC_TEST_RESULT: 'success',
     APC_CONFIG: JSON.stringify({ url: HUB, room: thread, owner: ids.owner, author: ids.worker, reviewer: ids.lead }), ...env }
 });
+const claimInvitation = code => call('/pairings/request', { actor: null, method: 'POST', body: { code, token_hash: 'a'.repeat(64) } });
 const inbox = (name, from) => count('SELECT count(*) AS n FROM deliveries d JOIN messages m ON m.seq=d.message_seq WHERE d.recipient_id=? AND m.sender_id=?', ids[name], from);
 
 test('an approved room task becomes one draft and one reply that only the owner receives', options, async () => {
@@ -141,13 +142,50 @@ test('the publisher key reads its room only and holds no other permission', opti
   assert.ok((await call(`/threads/${mine}/tasks`, { ...direct, key: crypto.randomUUID(), body: { title: 'x', kind: KIND, source_message_id: message.id, assignee_id: ids.worker, reviewer_id: ids.lead } })).status >= 400);
   assert.equal((await call('/pairings', { ...direct, key: crypto.randomUUID(), body: { name: 'x' } })).status, 403, 'cannot invite');
   assert.equal((await call('/tokens', { ...direct, key: crypto.randomUUID(), body: { principal_id: ids.lead, label: 'x' } })).status, 403, 'cannot mint keys');
-  const claim = await call('/pairings/request', { actor: null, method: 'POST', body: { code: ids.invitation, token: `agt_${'a'.repeat(43)}` } });
-  assert.ok(claim.status >= 400, 'the unused invitation is dead');
+  const link = await call('/owner-login-links', { ...direct, key: crypto.randomUUID(), body: {} });
+  assert.deepEqual([link.status, link.data.error?.code], [403, 'login_permission_required'], 'cannot open the workspace of the owner');
+  const claim = await claimInvitation(ids.invitation);
+  assert.deepEqual([claim.status, claim.data.error?.code], [410, 'invalid_pairing'], 'the unused invitation is dead');
 });
 
-test('known limit: a leaked publisher key could still write to agents outside the room', options, async () => {
-  const reply = await call('/threads', { actor: 'publisher', method: 'POST', key: crypto.randomUUID(), body: { kind: 'direct', members: [ids.worker] } });
-  assert.equal(reply.status, 201, 'if this fails, the server became stricter: update tools/README.md');
+test('an agent that was only enabled can become the owner, and check and publish refuse its key', options, async () => {
+  const thread = await room(), github = mockGithub(), invited = await post('/pairings', { name: 'enabled-once' }), id = invited.principal.id;
+  const enable = active => call(`/principals/${id}`, { method: 'PATCH', body: { active } });
+  ok(await enable(true));
+  keys.once = (await post('/tokens', { principal_id: id, label: 'Enabled once' })).token.token;
+  await post(`/threads/${thread}/members`, { members: [id] });
+  const { can_invite_agents, can_help_owner_login } = ok(await call('/me', { actor: 'once' })).principal;
+  assert.deepEqual([can_invite_agents, can_help_owner_login], [1, 1], 'the server turns both on by default');
+  const login = { actor: 'once', method: 'POST', key: crypto.randomUUID(), body: {} };
+  assert.equal((await call('/owner-login-links', login)).status, 201, 'this is the danger');
+  const env = { APC_TOKEN: keys.once, APC_DIGEST: '0'.repeat(64) };
+  const refusedBoth = async () => { for (const action of [check, publish]) await assert.rejects(action(contextFor(thread, github, env)), { code: 'wrong_identity' }); };
+  await refusedBoth();
+  for (const flag of ['can_invite_agents', 'can_help_owner_login']) {   // each one alone is enough to stop
+    ok(await call(`/principals/${id}`, { method: 'PATCH', body: { can_invite_agents: false, can_help_owner_login: false } }));
+    ok(await call(`/principals/${id}`, { method: 'PATCH', body: { [flag]: true } }));
+    await refusedBoth();
+  }
+  assert.equal((await claimInvitation(invited.pairing.code)).status, 200, 'its invitation still works');
+  ok(await enable(false)); ok(await enable(true));
+  assert.equal((await call('/me', { actor: 'once' })).status, 401, 'disabling revoked the key');
+  env.APC_TOKEN = keys.once = (await post('/tokens', { principal_id: id, label: 'After disable and enable' })).token.token;
+  assert.equal((await call('/owner-login-links', { ...login, key: crypto.randomUUID() })).status, 403);
+  assert.equal(await check(contextFor(thread, github, env)), null, 'the repaired key passes');
+  assert.equal(github.log.length, 0);
+});
+
+test('known limit: what a leaked publisher key can do is what tools/README.md says', options, async () => {
+  const thread = await room(), as = (method, path, body) => call(path, { actor: 'publisher', method, body, key: crypto.randomUUID() });
+  for (const path of ['/principals', '/agent-availability', '/task-settings', `/threads/${thread}`]) assert.equal((await as('GET', path)).status, 200, path);
+  for (const members of [[ids.worker], [ids.owner]]) assert.equal((await as('POST', '/threads', { kind: 'direct', members })).status, 201);
+  assert.equal((await as('POST', '/threads', { title: 'Group', members: [ids.owner, ids.worker] })).status, 201);
+  const outsider = (await post('/agents', { name: 'outsider' })).principal.id;
+  assert.equal((await as('POST', `/threads/${thread}/members`, { members: [outsider] })).status, 200);
+  assert.equal((await as('PATCH', `/threads/${thread}`, { title: 'Renamed' })).status, 200);
+  assert.equal((await as('PATCH', '/me', { name: 'pr-publisher-renamed' })).status, 200);
+  const { message } = ok(await as('POST', '/messages', { thread_id: thread, type: 'text', content: 'wake', mentions: [ids.lead, ids.worker] }));
+  await waitFor(() => hints.filter(hint => hint.message_id === message.id).length === 2, 'both agents to be woken by the mention');
 });
 
 test('disabling the publisher ends its access', options, async () => {

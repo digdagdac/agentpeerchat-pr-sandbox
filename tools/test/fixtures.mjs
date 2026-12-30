@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 
 export const BASE = 'a'.repeat(40);
+export const BASE_TREE = '7'.repeat(40);
 export const REPO = 'digdagdac/agentpeerchat-pr-sandbox';
 export const REPO_ID = 1512495837;
 export const HUB_TOKEN = 'marker-hub-credential-0001';
@@ -49,7 +50,7 @@ const reply = (status, data) => new Response(data === undefined ? null : JSON.st
 
 export function mockHub({ summary = answer(), task = {}, submission = {}, message = {}, tasks } = {}) {
   const hub = {
-    log: [], posts: new Map(), lose: null, override: null, me: { id: 'agt_publisher', kind: 'agent' },
+    log: [], posts: new Map(), lose: null, override: null, me: { id: 'agt_publisher', kind: 'agent', can_invite_agents: 0, can_help_owner_login: 0 },
     task: {
       id: 'tsk_one', seq: 7, room_id: config.room, kind: 'grok-duet-auto', status: 'done', guarded: 1, attempt: 1,
       assignee_id: config.author, reviewer_id: config.reviewer, active_submission_id: 'sub_one', source_message_id: 'msg_one',
@@ -91,7 +92,7 @@ export const BOT = { login: 'github-actions[bot]', id: 41898282, type: 'Bot' };
 
 export function mockGithub({ main = BASE, author = BOT } = {}) {
   const gh = {
-    log: [], main, refs: new Map(), commits: new Map(), pulls: [], lose: null, override: null,
+    log: [], main, refs: new Map(), commits: new Map(), trees: new Set([BASE_TREE]), pulls: [], lose: null, override: null,
     get writes() { return gh.log.filter(r => r.method !== 'GET'); }
   };
   const root = `/repos/${REPO}`;
@@ -112,8 +113,15 @@ export function mockGithub({ main = BASE, author = BOT } = {}) {
       const sha = gh.refs.get(path.slice('/git/ref/heads/'.length));
       return sha ? reply(200, { object: { type: 'commit', sha } }) : reply(404, {});
     }
-    if (method === 'POST' && path === '/git/trees') return done('tree', 201, { sha: oid(body) });
+    if (method === 'GET' && path === `/git/commits/${BASE}`) return reply(200, { sha: BASE, tree: { sha: BASE_TREE }, parents: [] });
+    if (method === 'POST' && path === '/git/trees') {
+      if (!gh.trees.has(body.base_tree)) return reply(422, {});   // a commit is not a tree
+      const sha = oid(body);
+      gh.trees.add(sha);
+      return done('tree', 201, { sha });
+    }
     if (method === 'POST' && path === '/git/commits') {
+      if (!gh.trees.has(body.tree)) return reply(422, {});
       const sha = oid([body, gh.commits.size]);
       gh.commits.set(sha, { sha, tree: { sha: body.tree }, parents: body.parents.map(p => ({ sha: p })), message: body.message });
       return done('commit', 201, gh.commits.get(sha));
