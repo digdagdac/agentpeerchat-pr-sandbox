@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -68,21 +68,17 @@ test('skips the frozen PR14 task and prefers oldest approved', () => {
   assert.equal(chosen?.task.id, 'tsk_old');
 });
 
-test('scheduled check then publish respects duplicate cap', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'apc-night-'));
-  const statePath = join(dir, 'state.json');
-  t.after(() => rm(dir, { recursive: true, force: true }));
+test('scheduled check then publish respects duplicate cap', async () => {
   const task = { ...f.mockHub().task, seq: 1, submissions: [{ id: 'sub_one', attempt: 1, author_id: f.config.author, recorded_by: null, review_status: 'approved', reviewed_by: f.config.reviewer, summary: f.answer() }] };
   const hub = hubWorkroom([{ after: 0, tasks: [task], has_more: false }]);
   const gh = f.mockGithub();
   const both = (url, init) => String(url).startsWith('https://api.github.com/') ? gh.fetch(url, init) : hub.fetch(url, init);
-  const env = { ...common, ...SCHEDULE_ENV, APC_NIGHT_STATE_PATH: statePath };
+  const env = { ...common, ...SCHEDULE_ENV };
   const ctx = phase => ({ fetch: both, env: { ...env, APC_SCHEDULE_PHASE: phase }, baseFiles: f.baseFiles, now: () => KST_IN, log: () => {}, output: () => {} });
   const digest = (await check(ctx('check'))).digest;
   assert.ok(digest);
   await publish({ ...ctx('publish'), env: { ...ctx('publish').env, GH_TOKEN: f.GITHUB_TOKEN, APC_DIGEST: digest, APC_TEST_RESULT: 'success' } });
-  const state = JSON.parse(await readFile(statePath, 'utf8'));
-  assert.equal(state.published, 1);
+  assert.equal(hub.ledgerState.published, 1);
   const lines = [];
   const status = await run('check', { ...ctx('check'), log: l => lines.push(l), output: () => {} });
   assert.equal(status, 0);
@@ -101,13 +97,11 @@ test('publish limit stops new work but allows nothing_to_publish code', async t 
   assert.equal(gate.code, 'schedule_limit_published');
 });
 
-test('schedule probe simulates attempt 1 outside window as outside_window', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'apc-night-'));
-  const statePath = join(dir, 'state.json');
-  t.after(() => rm(dir, { recursive: true, force: true }));
+test('schedule probe simulates attempt 1 outside window as outside_window', async () => {
+  const hub = f.mockHub({ ledgerState: emptyState(1) });
   const lines = [];
   const status = await run('schedule-probe', {
-    fetch: () => { throw new Error('no network'); }, env: { ...common, ...SCHEDULE_ENV, APC_NIGHT_STATE_PATH: statePath },
+    fetch: hub.fetch, env: { ...common, ...SCHEDULE_ENV },
     baseFiles: f.baseFiles, now: () => Date.parse('2026-12-31T06:00:00.000Z'), log: l => lines.push(l), output: () => {}
   });
   assert.equal(status, 0);

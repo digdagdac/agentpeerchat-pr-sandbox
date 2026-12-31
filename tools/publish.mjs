@@ -6,8 +6,11 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  SCHEDULE_OK_EXIT, assertLead, emptyState, gateSchedule, gateSchedulePublish, loadState,
-  notePublished, noteSkipped, readWorkroom, saveState, scheduleAttempt, scheduleEnabled,
+  ledgerActive, loadLedgerState, mintTestGrant, redeemTestGrant, saveLedgerState
+} from './ledger.mjs';
+import {
+  SCHEDULE_OK_EXIT, assertLead, emptyState, gateSchedule, gateSchedulePublish,
+  notePublished, noteSkipped, readWorkroom, scheduleAttempt, scheduleEnabled,
   scheduledFailure, selectScheduled, taskRow, undoScheduledAttempt
 } from './night.mjs';
 
@@ -27,7 +30,7 @@ export const REASONS = {
   content_changed: false, source_not_owner: false, wrong_context: false, config_invalid: false, wrong_identity: false, payload_invalid: false, nothing_to_publish: false,
   hub_denied: false, hub_unavailable: false, reply_limited: false, reply_conflict: false, github_denied: false, github_unavailable: false, internal_error: false,
   schedule_idle: false, schedule_outside_window: false, schedule_limit_attempts: false, schedule_limit_published: false, schedule_deferred: false,
-  state_corrupt: false
+  state_corrupt: false, state_unavailable: false
 };
 const STATES = ['ready', 'tests_passed', 'published'];
 
@@ -135,8 +138,8 @@ function roomClient({ fetch, env }, config) {
 
 // ---- The request, read the same way by check and publish
 
-function statePath(env) {
-  return typeof env.APC_NIGHT_STATE_PATH === 'string' && env.APC_NIGHT_STATE_PATH.length ? env.APC_NIGHT_STATE_PATH : null;
+function authHeader(env) {
+  return `Bearer ${env.APC_TOKEN}`;
 }
 
 function taskEligible(task, config, now) {
@@ -188,22 +191,24 @@ async function tryTask(ctx, config, room, task, message, action, { state, schedu
   }
 }
 
-function loadScheduledState(path) {
-  if (!path) return emptyState();
-  const state = loadState(path, { failClosed: true });
-  if (state === null) stop('state_corrupt');
+async function loadScheduledState(ctx, config) {
+  const state = await loadLedgerState(ctx.fetch, config, ctx.env, { authHeader: authHeader(ctx.env) });
+  if (state === null) stop('state_unavailable');
   return state;
 }
 
-function persistState(ctx, state, path) {
-  if (path && scheduleEnabled(ctx.env)) saveState(path, state);
+async function persistState(ctx, config, state) {
+  if (ledgerActive(ctx.env)) await saveLedgerState(ctx.fetch, config, ctx.env, state, { authHeader: authHeader(ctx.env) });
 }
 
 async function withRequest(ctx, action) {
   const config = settings(ctx.env), room = roomClient(ctx, config), now = ctx.now();
-  const path = statePath(ctx.env);
   const scheduled = (scheduleAttempt(ctx.env) ?? 0) > 0;
-  const state = scheduled ? loadScheduledState(path) : null;
+  let state = null;
+  if (scheduled) {
+    if (!scheduleEnabled(ctx.env)) stop('schedule_idle');
+    state = await loadScheduledState(ctx, config);
+  }
   if (scheduled) {
     const gate = ctx.env.APC_SCHEDULE_PHASE === 'publish'
       ? gateSchedulePublish(state, ctx.env, now)
@@ -226,7 +231,7 @@ async function withRequest(ctx, action) {
       const { message } = await room.read(`/messages/${task.source_message_id}`);
       state.meter.hub_reads += 1;
       const result = await tryTask(ctx, config, room, task, message, action, { state, scheduled: true });
-      persistState(ctx, state, path);
+      await persistState(ctx, config, state);
       return result;
     }
     for (;;) {
@@ -241,10 +246,10 @@ async function withRequest(ctx, action) {
       try {
         const result = await tryTask(ctx, config, room, task, message, action, { state, scheduled: true });
         if (result === null) { undoScheduledAttempt(state); continue; }
-        persistState(ctx, state, path);
+        await persistState(ctx, config, state);
         return result;
       } catch (error) {
-        persistState(ctx, state, path);
+        await persistState(ctx, config, state);
         const row = state.tasks[task.id];
         if (error instanceof Stop && row && ['failed', 'skipped', 'recover'].includes(row.phase)) continue;
         throw error;
@@ -278,7 +283,12 @@ async function validate({ env, baseFiles, now: nowFn }, config, room, task, mess
 export { validate, assertTaskEligible, taskEligible };
 
 export async function check(ctx) {
-  return withRequest(ctx, ({ files, digest }) => ({ digest, payload: Buffer.from(JSON.stringify(files)).toString('base64') }));
+  return withRequest(ctx, async ({ files, digest }) => {
+    const payload = Buffer.from(JSON.stringify(files)).toString('base64');
+    const config = settings(ctx.env);
+    const testRef = await mintTestGrant(ctx.fetch, config, { digest, payload, env: ctx.env, authHeader: authHeader(ctx.env) });
+    return { digest, testRef };
+  });
 }
 
 // ---- The test job: no credential, and its only result is pass or fail
@@ -292,7 +302,7 @@ function suite(dir, timeout) {
   return Number(end[1]);
 }
 
-export function runTests({ dir, payload, timeout = 30_000 }) {
+export function runTests({ dir, payload, timeout = 30_000 }) { // payload is base64 JSON of allowed files only
   let files;
   try { files = JSON.parse(Buffer.from(payload, 'base64').toString('utf8')); } catch { stop('payload_invalid'); }
   need(plain(files) && Object.keys(files).length && Object.entries(files).every(([path, content]) => PATHS.includes(path) && typeof content === 'string'), 'payload_invalid');
@@ -363,17 +373,24 @@ export async function run(mode, ctx) {
       const result = await check(ctx);
       if (result) ctx.output(result);
       code = result ? 'ready' : 'nothing_to_publish';
-    } else if (mode === 'test') { runTests({ dir: ctx.dir, payload: ctx.env.APC_PAYLOAD }); code = 'tests_passed'; }
+    } else if (mode === 'test') {
+      const config = settings(ctx.env);
+      need(typeof ctx.env.APC_TEST_REF === 'string' && ctx.env.APC_TEST_REF.length && typeof ctx.env.APC_DIGEST === 'string' && /^[0-9a-f]{64}$/.test(ctx.env.APC_DIGEST), 'payload_invalid');
+      const payload = await redeemTestGrant(ctx.fetch, config, { ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, authHeader: authHeader(ctx.env) });
+      runTests({ dir: ctx.dir, payload });
+      code = 'tests_passed';
+    }
     else if (mode === 'publish') code = await publish(ctx);
     else if (mode === 'schedule-probe') {
-      const path = statePath(ctx.env);
-      const state = path ? loadState(path) : emptyState();
+      const config = settings(ctx.env);
+      const state = ledgerActive(ctx.env) ? await loadScheduledState(ctx, config) : emptyState();
       const gate = gateSchedule(state, ctx.env, ctx.now());
       code = gate.code ?? 'schedule_idle';
-      if (path) saveState(path, state);
+      if (ledgerActive(ctx.env)) await persistState(ctx, config, state);
     } else stop('internal_error');
   } catch (error) {
-    code = error instanceof Stop ? error.code : 'internal_error';
+    const fromHub = error?.code && Object.hasOwn(REASONS, error.code);
+    code = error instanceof Stop ? error.code : fromHub ? error.code : 'internal_error';
     const scheduled = (scheduleAttempt(ctx.env) ?? 0) > 0;
     status = scheduled && SCHEDULE_OK_EXIT.has(code) ? 0 : 1;
   }
@@ -386,6 +403,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   process.exitCode = await run(process.argv[2], {
     dir, fetch, env: process.env, now: Date.now, log: line => console.log(line),
     baseFiles: Object.fromEntries(PATHS.map(path => [path, readFileSync(join(dir, path), 'utf8')])),
-    output: ({ digest, payload }) => appendFileSync(process.env.GITHUB_OUTPUT, `digest=${digest}\npayload=${payload}\n`)
+    output: ({ digest, testRef }) => appendFileSync(process.env.GITHUB_OUTPUT, `digest=${digest}\ntest_ref=${testRef}\n`)
   });
 }
