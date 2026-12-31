@@ -57,7 +57,7 @@ branch, draft and message. A closed draft is not reopened. If `main` moved, post
 
     node --test "tools/test/*.test.mjs"
 
-`hub.test.mjs` runs the real server and needs `APC_SOURCE=<AgentPeerChat checkout with node_modules>`. Without it those tests are skipped.
+`hub.test.mjs` runs the real server and needs `APC_SOURCE=<AgentPeerChat checkout with node_modules>`. Without it those tests are skipped. For a full run with zero skips, point at AgentPeerChat `63cbf1c` with dependencies installed (for example the `apc157-auto-assign-guards` worktree used in item 164 hub verification).
 
 ## Scheduled runs (night, default off)
 
