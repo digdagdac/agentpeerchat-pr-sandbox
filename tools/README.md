@@ -63,13 +63,14 @@ branch, draft and message. A closed draft is not reopened. If `main` moved, post
 
 The workflow lists a UTC cron for the KST window 22:07–05:47 every 20 minutes. Scheduled jobs stay idle until the repository variable `APC_SCHEDULE_ENABLED` is `true`. Manual `workflow_dispatch` keeps the original behaviour (newest approved request only, no state file).
 
-Night limits per calendar night (KST): 24 attempts, at most 3 new publications, 6 read-only recoveries. State file `.apc-night-state.json` (schema version 1 in `tools/night.mjs`) is restored/saved via `actions/cache` on scheduled runs only.
+Night limits per calendar night (KST): 24 attempts, at most 3 new publications, 6 read-only recoveries. Scheduled state lives in the hub publisher ledger (`tools/ledger.mjs`; see `night-publish-state-transport-contract.md`), not Actions cache or a repo file.
+
+Submitted files reach the test step through a hub one-shot grant (`test_ref` + `digest`); the workflow does not pass base64 payload in job outputs or env.
 
 ### Local simulation (schedule attempt 1)
 
     set APC_SCHEDULE_ATTEMPT=1
     set APC_SCHEDULE_ENABLED=true
-    set APC_NIGHT_STATE_PATH=.apc-night-state.json
     node tools/publish.mjs schedule-probe
     node --test tools/test/*.test.mjs
 
