@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { loadLedgerState, mintTestGrant, redeemTestGrant, redeemTestGrantOidc } from '../ledger.mjs';
 import { check, publish } from '../publish.mjs';
 import { answer, BASE, baseFiles, GITHUB_TOKEN, mockGithub, REPO, REPO_ID, requestText } from './fixtures.mjs';
 
@@ -192,4 +193,44 @@ test('disabling the publisher ends its access', options, async () => {
   const thread = await room();
   ok(await call(`/principals/${ids.publisher}`, { method: 'PATCH', body: { active: false } }));
   await assert.rejects(check(contextFor(thread, mockGithub())), { code: 'hub_denied' });
+});
+
+test('publisher D1 ledger matches tools/ledger.mjs against real hub routes', options, async () => {
+  ok(await call(`/principals/${ids.publisher}`, { method: 'PATCH', body: { active: true, can_invite_agents: false, can_help_owner_login: false } }));
+  keys.publisher = (await post('/tokens', { principal_id: ids.publisher, label: 'ledger smoke' })).token.token;
+  const thread = await room();
+  const repoKey = String(REPO_ID);
+  ok(await call('/publisher/policy/initialize', {
+    method: 'POST',
+    body: {
+      github_repository_id: repoKey,
+      github_repository: REPO,
+      thread_id: thread,
+      publisher_principal_id: ids.publisher,
+      author_principal_id: ids.worker,
+      reviewer_principal_id: ids.lead,
+      seq_floor: 1
+    }
+  }));
+  ok(await call('/publisher/policy/schedule', { method: 'PATCH', body: { github_repository_id: repoKey, schedule_active: true } }));
+  const hubFetch = (url, init) => String(url).startsWith(HUB) ? fetch(base + String(url).slice(HUB.length), init) : fetch(url, init);
+  const cfg = { url: HUB }, auth = `Bearer ${keys.publisher}`;
+  const env = { GITHUB_REPOSITORY_ID: repoKey, APC_SCHEDULE_ATTEMPT: '1', APC_SCHEDULE_ENABLED: 'true' };
+  const loaded = await loadLedgerState(hubFetch, cfg, env, { authHeader: auth });
+  assert.ok(loaded && loaded.v === 1);
+  const digest = 'b'.repeat(64), payload = Buffer.from('{"ledger":1}').toString('base64');
+  const refOidc = await mintTestGrant(hubFetch, cfg, { digest, payload, env, authHeader: auth });
+  await assert.rejects(
+    () => redeemTestGrantOidc(hubFetch, HUB, { ref: refOidc, digest, env, oidcJwt: keys.publisher }),
+    { code: 'hub_denied' }
+  );
+  assert.equal(await redeemTestGrantOidc(hubFetch, HUB, { ref: refOidc, digest, env, oidcJwt: 'stub-oidc-hub-integration' }), payload);
+  await assert.rejects(
+    () => redeemTestGrantOidc(hubFetch, HUB, { ref: refOidc, digest, env, oidcJwt: 'stub-oidc-hub-integration-2' }),
+    { code: 'payload_invalid' }
+  );
+  const digestLegacy = 'd'.repeat(64), payloadLegacy = Buffer.from('{"legacy":1}').toString('base64');
+  const refLegacy = await mintTestGrant(hubFetch, cfg, { digest: digestLegacy, payload: payloadLegacy, env, authHeader: auth });
+  assert.equal(await redeemTestGrant(hubFetch, cfg, { ref: refLegacy, digest: digestLegacy, authHeader: auth }), payloadLegacy);
+  await assert.rejects(redeemTestGrant(hubFetch, cfg, { ref: refLegacy, digest: digestLegacy, authHeader: auth }), { code: 'payload_invalid' });
 });
