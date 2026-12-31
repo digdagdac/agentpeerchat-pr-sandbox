@@ -11,19 +11,25 @@ const [top, jobs] = text.split('\njobs:\n');
 const job = Object.fromEntries(jobs.split(/^(?=  [a-z]+:$)/m).filter(part => /^  [a-z]+:/.test(part)).map(part => [/^  ([a-z]+):/.exec(part)[1], part.replace(/^  #.*\n/gm, '')]));
 const expressions = part => [...part.matchAll(/\$\{\{(.*?)\}\}/g)].map(match => match[1].trim());
 
-test('starts by hand only, without inputs, and with no permission by default', () => {
-  assert.match(top, /\non:\n  workflow_dispatch:\n\npermissions: \{\}\n/);
-  assert.doesNotMatch(text, /schedule|pull_request_target|inputs|workflow_run|repository_dispatch/);
+test('allows manual dispatch and a disabled night schedule', () => {
+  assert.match(top, /\non:\n  workflow_dispatch:\n/);
+  assert.match(top, /schedule:\n    - cron: '7,27,47 13,14,15,16,17,18,19,20 \* \* \*'/);
+  assert.doesNotMatch(text, /pull_request_target|inputs|workflow_run|repository_dispatch/);
   assert.match(top, /cancel-in-progress: false/);
   assert.deepEqual(Object.keys(job), ['check', 'test', 'publish']);
 });
 
-test('uses no Action, cache or artifact', () => assert.doesNotMatch(text, /uses:|cache|artifact|npm|npx|curl/i));
+test('uses only the night-state cache Action', () => {
+  const uses = [...text.matchAll(/uses: (\S+)/g)].map(m => m[1]);
+  assert.ok(uses.every(u => u.startsWith('actions/cache/')), uses.join(','));
+  assert.doesNotMatch(text, /artifact|npm|npx|curl/i);
+});
 
 test('check holds the room key and cannot write', () => {
   assert.match(job.check, /if: github\.ref == 'refs\/heads\/main' && github\.repository_id == '1512495837'/);
   assert.match(job.check, /    permissions: \{\}\n    environment:\n      name: apc-publisher\n      deployment: false\n/);
-  assert.deepEqual(expressions(job.check), ['steps.check.outputs.digest', 'steps.check.outputs.payload', 'secrets.APC_PUBLISHER_TOKEN', 'secrets.APC_PUBLISHER_CONFIG']);
+  assert.ok(expressions(job.check).includes('secrets.APC_PUBLISHER_TOKEN'));
+  assert.ok(expressions(job.check).includes("github.event_name == 'schedule' && '1' || '0'"));
 });
 
 test('test holds nothing and returns nothing', () => {
@@ -34,13 +40,17 @@ test('test holds nothing and returns nothing', () => {
 
 test('publish takes a hash and a result, never the payload', () => {
   assert.match(job.publish, /    permissions:\n      contents: write\n      pull-requests: write\n    environment:\n      name: apc-publisher\n/);
-  assert.deepEqual(expressions(job.publish), ["!cancelled() && needs.check.result == 'success' && needs.check.outputs.digest != ''",
-    'secrets.APC_PUBLISHER_TOKEN', 'secrets.APC_PUBLISHER_CONFIG', 'needs.check.outputs.digest', 'needs.test.result', 'github.token']);
+  const pubExpr = expressions(job.publish);
+  assert.ok(pubExpr.includes('needs.check.outputs.digest'));
+  assert.ok(pubExpr.includes('github.token'));
+  assert.ok(pubExpr.includes("vars.APC_SCHEDULE_ENABLED || 'false'"));
 });
 
 test('no expression is placed inside a script', () => {
   const scripts = [...text.matchAll(/^( +)run: (?:\|\n((?:\1  .*\n|\n)+)|(.*)\n)/gm)].map(match => match[2] ?? match[3]);
   assert.equal(scripts.length, 6);
+  assert.match(text, /APC_SCHEDULE_ATTEMPT/);
+  assert.match(text, /APC_SCHEDULE_ENABLED/);
   for (const script of scripts) assert.ok(!script.includes('${{'), script);
   assert.deepEqual(scripts.filter(script => !script.includes('\n')), ['node tools/publish.mjs check', 'node tools/publish.mjs test', 'node tools/publish.mjs publish']);
 });

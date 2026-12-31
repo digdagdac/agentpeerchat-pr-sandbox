@@ -3,6 +3,9 @@ name: Publish an approved room submission
 
 on:
   workflow_dispatch:
+  # Night window KST 22:07–05:47, every 20 minutes (UTC). Disabled in jobs until vars.APC_SCHEDULE_ENABLED is true.
+  schedule:
+    - cron: '7,27,47 13,14,15,16,17,18,19,20 * * *'
 
 permissions: {}
 
@@ -24,6 +27,13 @@ jobs:
       digest: ${{ steps.check.outputs.digest }}
       payload: ${{ steps.check.outputs.payload }}
     steps:
+      - name: Restore night publish state
+        if: github.event_name == 'schedule' || vars.APC_SCHEDULE_ENABLED == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .apc-night-state.json
+          key: apc-night-state-${{ github.repository_id }}
+          restore-keys: apc-night-state-${{ github.repository_id }}
       - name: Fetch this main commit
         shell: bash
         run: |
@@ -37,7 +47,17 @@ jobs:
         env:
           APC_TOKEN: ${{ secrets.APC_PUBLISHER_TOKEN }}
           APC_CONFIG: ${{ secrets.APC_PUBLISHER_CONFIG }}
+          APC_SCHEDULE_ATTEMPT: ${{ github.event_name == 'schedule' && '1' || '0' }}
+          APC_SCHEDULE_ENABLED: ${{ vars.APC_SCHEDULE_ENABLED || 'false' }}
+          APC_SCHEDULE_PHASE: check
+          APC_NIGHT_STATE_PATH: .apc-night-state.json
         run: node tools/publish.mjs check
+      - name: Save night publish state
+        if: always() && (github.event_name == 'schedule' || vars.APC_SCHEDULE_ENABLED == 'true')
+        uses: actions/cache/save@v4
+        with:
+          path: .apc-night-state.json
+          key: apc-night-state-${{ github.repository_id }}-${{ github.run_id }}
 
   # Runs submitted code. Holds no key, secret or Environment. Only its pass or fail leaves this job.
   test:
@@ -81,6 +101,15 @@ jobs:
           git fetch --quiet --no-tags --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Restore night publish state
+        if: github.event_name == 'schedule' || vars.APC_SCHEDULE_ENABLED == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: .apc-night-state.json
+          key: apc-night-state-${{ github.repository_id }}-${{ github.run_id }}
+          restore-keys: |
+            apc-night-state-${{ github.repository_id }}-${{ github.run_id }}
+            apc-night-state-${{ github.repository_id }}
       - name: Open or find the draft pull request
         env:
           APC_TOKEN: ${{ secrets.APC_PUBLISHER_TOKEN }}
@@ -88,4 +117,14 @@ jobs:
           APC_DIGEST: ${{ needs.check.outputs.digest }}
           APC_TEST_RESULT: ${{ needs.test.result }}
           GH_TOKEN: ${{ github.token }}
+          APC_SCHEDULE_ATTEMPT: ${{ github.event_name == 'schedule' && '1' || '0' }}
+          APC_SCHEDULE_ENABLED: ${{ vars.APC_SCHEDULE_ENABLED || 'false' }}
+          APC_SCHEDULE_PHASE: publish
+          APC_NIGHT_STATE_PATH: .apc-night-state.json
         run: node tools/publish.mjs publish
+      - name: Save night publish state
+        if: always() && (github.event_name == 'schedule' || vars.APC_SCHEDULE_ENABLED == 'true')
+        uses: actions/cache/save@v4
+        with:
+          path: .apc-night-state.json
+          key: apc-night-state-${{ github.repository_id }}-${{ github.run_id }}

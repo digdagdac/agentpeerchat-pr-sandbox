@@ -5,6 +5,10 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  assertLead, emptyState, gateSchedule, loadState, noteFailed, notePublished, readWorkroom,
+  saveState, scheduleAttempt, selectScheduled, taskRow
+} from './night.mjs';
 
 const REPO = 'digdagdac/agentpeerchat-pr-sandbox', REPO_ID = 1512495837, MAIN = 'refs/heads/main';
 const API = 'https://api.github.com', BOT_ID = 41898282;   // github-actions[bot]
@@ -20,7 +24,8 @@ export const REASONS = {
   path_not_allowed: true, content_characters: true, content_empty: true, content_forbidden: true, import_not_allowed: true, no_change: true,
   tests_failed: true, conflict: true, pr_forbidden: true,
   content_changed: false, source_not_owner: false, wrong_context: false, config_invalid: false, wrong_identity: false, payload_invalid: false, nothing_to_publish: false,
-  hub_denied: false, hub_unavailable: false, reply_limited: false, reply_conflict: false, github_denied: false, github_unavailable: false, internal_error: false
+  hub_denied: false, hub_unavailable: false, reply_limited: false, reply_conflict: false, github_denied: false, github_unavailable: false, internal_error: false,
+  schedule_idle: false, schedule_outside_window: false, schedule_limit_attempts: false, schedule_limit_published: false, schedule_deferred: false
 };
 const STATES = ['ready', 'tests_passed', 'published'];
 
@@ -128,35 +133,92 @@ function roomClient({ fetch, env }, config) {
 
 // ---- The request, read the same way by check and publish
 
-async function withRequest(ctx, action) {
-  const config = settings(ctx.env), room = roomClient(ctx, config), now = ctx.now();
-  // A key of the owner, or of an agent that may sign in as the owner or invite agents, reaches far past this room.
-  const { principal } = await room.read('/me');
-  need(principal?.kind === 'agent' && principal.can_invite_agents === 0 && principal.can_help_owner_login === 0 &&
-    ![config.owner, config.author, config.reviewer].includes(principal.id), 'wrong_identity');
-  const { items } = await room.read(`/threads/${config.room}/tasks`);
-  need(Array.isArray(items), 'hub_unavailable');
-  const candidates = items.filter(task => plain(task) && task.room_id === config.room && task.kind === KIND && task.guarded === 1 && task.status === 'done' &&
+function statePath(env) {
+  return typeof env.APC_NIGHT_STATE_PATH === 'string' && env.APC_NIGHT_STATE_PATH.length ? env.APC_NIGHT_STATE_PATH : null;
+}
+
+function manualCandidates(items, config, now) {
+  return items.filter(task => plain(task) && task.room_id === config.room && task.kind === KIND && task.guarded === 1 && task.status === 'done' &&
     task.assignee_id === config.author && task.reviewer_id === config.reviewer && Number.isSafeInteger(task.seq) && task.seq > 0 &&
     [task.id, task.source_message_id, task.active_submission_id].every(isId) &&
     now - Date.parse(task.finished_at) <= WINDOW && now - Date.parse(task.finished_at) >= -300_000).sort((a, b) => b.seq - a.seq);
-  for (const task of candidates) {
-    const { message } = await room.read(`/messages/${task.source_message_id}`);
-    need(plain(message), 'hub_unavailable');
-    if (!JSON.stringify(message.content ?? null).includes('APC-PR')) continue;
-    need(message.id === task.source_message_id && message.thread_id === config.room && message.sender_id === config.owner && message.type === 'text' && message.reply_to == null, 'source_not_owner');
-    try {
-      const request = await validate(ctx, config, room, task, message);
-      const result = await action(request);
-      if (result.link) await room.reply(message.id, `apc-pr-${task.active_submission_id}`,
+}
+
+async function tryTask(ctx, config, room, task, message, action, { state, scheduled }) {
+  need(plain(message), 'hub_unavailable');
+  if (!JSON.stringify(message.content ?? null).includes('APC-PR')) return null;
+  need(message.id === task.source_message_id && message.thread_id === config.room && message.sender_id === config.owner && message.type === 'text' && message.reply_to == null, 'source_not_owner');
+  try {
+    const request = await validate(ctx, config, room, task, message);
+    const result = await action(request);
+    if (result?.link) {
+      await room.reply(message.id, `apc-pr-${task.active_submission_id}`,
         `초안 PR을 만들었습니다: ${result.link}\n과제: ${task.id}\nPR에서 "Approve workflows to run"을 눌러 검사를 시작하세요. 병합은 직접 결정합니다.`);
-      return result;
-    } catch (error) {
-      // The reason matters more than the message about it, so a failed message is ignored here.
-      if (error instanceof Stop && REASONS[error.code]) await room.reply(message.id, `apc-pr-refused-${task.active_submission_id}-${error.code}`,
-        `PR을 만들지 못했습니다. 사유: ${error.code}\n과제: ${task.id}\n기준 커밋이 바뀌었으면(base_stale) 새 요청을 쓰세요. 이미 병합한 요청이면 무시해도 됩니다.`).catch(() => {});
-      throw error;
+      if (state) notePublished(state, task.id);
     }
+    return result;
+  } catch (error) {
+    if (error instanceof Stop && REASONS[error.code]) {
+      const row = state && taskRow(state, task.id);
+      const notify = !row?.notified;
+      if (notify) {
+        if (row) row.notified = 1;
+        await room.reply(message.id, `apc-pr-refused-${task.active_submission_id}-${error.code}`,
+          `PR을 만들지 못했습니다. 사유: ${error.code}\n과제: ${task.id}\n기준 커밋이 바뀌었으면(base_stale) 새 요청을 쓰세요. 이미 병합한 요청이면 무시해도 됩니다.`).catch(() => {});
+      }
+      if (state) noteFailed(state, task.id, error.code, { recoverable: ['hub_unavailable', 'github_unavailable'].includes(error.code) });
+    }
+    throw error;
+  } finally {
+    if (scheduled && state) {
+      const p = statePath(ctx.env);
+      if (p) saveState(p, state);
+    }
+  }
+}
+
+async function withRequest(ctx, action) {
+  const config = settings(ctx.env), room = roomClient(ctx, config), now = ctx.now();
+  const path = statePath(ctx.env);
+  const scheduled = (scheduleAttempt(ctx.env) ?? 0) > 0;
+  const state = scheduled ? (path ? loadState(path) : emptyState()) : null;
+  if (scheduled) {
+    const gate = gateSchedule(state, ctx.env, now);
+    if (gate.mode === 'idle') {
+      if (path) saveState(path, state);
+      stop(gate.code);
+    }
+  }
+  const { principal } = await room.read('/me');
+  need(principal?.kind === 'agent' && principal.can_invite_agents === 0 && principal.can_help_owner_login === 0 &&
+    ![config.owner, config.author, config.reviewer].includes(principal.id), 'wrong_identity');
+  if (scheduled) {
+    state.meter.hub_reads += 1;
+    const workroom = await readWorkroom(room, config, state.seq_floor, state.meter);
+    need(assertLead(workroom, now), 'hub_unavailable');
+    let task;
+    if (ctx.env.APC_SCHEDULE_PHASE === 'publish') {
+      const sel = state.selected;
+      need(sel && isId(sel.task_id), 'nothing_to_publish');
+      task = workroom.tasks.find(t => t?.id === sel.task_id);
+      need(task, 'content_changed');
+    } else {
+      const pick = selectScheduled(state, ctx.env, now, workroom, config);
+      if (pick.mode === 'idle') { saveState(path, state); stop(pick.code); }
+      task = pick.task;
+    }
+    const { message } = await room.read(`/messages/${task.source_message_id}`);
+    state.meter.hub_reads += 1;
+    const result = await tryTask(ctx, config, room, task, message, action, { state, scheduled: true });
+    if (path) saveState(path, state);
+    return result;
+  }
+  const { items } = await room.read(`/threads/${config.room}/tasks`);
+  need(Array.isArray(items), 'hub_unavailable');
+  for (const task of manualCandidates(items, config, now)) {
+    const { message } = await room.read(`/messages/${task.source_message_id}`);
+    const result = await tryTask(ctx, config, room, task, message, action, { state: null, scheduled: false });
+    if (result) return result;
   }
   return null;
 }
@@ -171,8 +233,10 @@ async function validate({ env, baseFiles }, config, room, task, message) {
   need(submission.review_status === 'approved' && submission.reviewed_by === config.reviewer, 'not_approved');
   const { base, files } = parseSubmission(submission.summary, baseFiles);
   need(base === env.GITHUB_SHA, 'base_mismatch');
-  return { base, files, id: submission.id, digest: sha256(JSON.stringify([submission.id, base, ordered(files)])) };
+  return { base, files, id: submission.id, digest: sha256(JSON.stringify([submission.id, base, ordered(files)])), task_id: task.id };
 }
+
+export { validate };
 
 export async function check(ctx) {
   return withRequest(ctx, ({ files, digest }) => ({ digest, payload: Buffer.from(JSON.stringify(files)).toString('base64') }));
@@ -262,7 +326,13 @@ export async function run(mode, ctx) {
       code = result ? 'ready' : 'nothing_to_publish';
     } else if (mode === 'test') { runTests({ dir: ctx.dir, payload: ctx.env.APC_PAYLOAD }); code = 'tests_passed'; }
     else if (mode === 'publish') code = await publish(ctx);
-    else stop('internal_error');
+    else if (mode === 'schedule-probe') {
+      const path = statePath(ctx.env);
+      const state = path ? loadState(path) : emptyState();
+      const gate = gateSchedule(state, ctx.env, ctx.now());
+      code = gate.code ?? 'schedule_idle';
+      if (path) saveState(path, state);
+    } else stop('internal_error');
   } catch (error) { status = 1; code = error instanceof Stop ? error.code : 'internal_error'; }
   ctx.log(`apc-publish: ${Object.hasOwn(REASONS, code) || STATES.includes(code) ? code : 'internal_error'}`);
   return status;
