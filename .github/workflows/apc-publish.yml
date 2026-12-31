@@ -3,7 +3,7 @@ name: Publish an approved room submission
 
 on:
   workflow_dispatch:
-  # Night window KST 22:07–05:47, every 20 minutes (UTC). Disabled in jobs until vars.APC_SCHEDULE_ENABLED is true.
+  # Night window KST 22:07–05:47, every 20 minutes (UTC). Jobs run only when vars.APC_SCHEDULE_ENABLED is true.
   schedule:
     - cron: '7,27,47 13,14,15,16,17,18,19,20 * * *'
 
@@ -16,7 +16,7 @@ concurrency:
 jobs:
   # Reads the room. Holds the room key. Runs no submitted code and cannot write to this repository.
   check:
-    if: github.ref == 'refs/heads/main' && github.repository_id == '1512495837'
+    if: github.ref == 'refs/heads/main' && github.repository_id == '1512495837' && (github.event_name != 'schedule' || vars.APC_SCHEDULE_ENABLED == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions: {}
@@ -28,12 +28,12 @@ jobs:
       payload: ${{ steps.check.outputs.payload }}
     steps:
       - name: Restore night publish state
-        if: github.event_name == 'schedule' || vars.APC_SCHEDULE_ENABLED == 'true'
+        if: github.event_name == 'schedule' && vars.APC_SCHEDULE_ENABLED == 'true'
         uses: actions/cache/restore@v4
         with:
           path: .apc-night-state.json
-          key: apc-night-state-${{ github.repository_id }}
-          restore-keys: apc-night-state-${{ github.repository_id }}
+          key: apc-night-state-${{ github.repository_id }}-publish
+          restore-keys: apc-night-state-${{ github.repository_id }}-
       - name: Fetch this main commit
         shell: bash
         run: |
@@ -52,12 +52,12 @@ jobs:
           APC_SCHEDULE_PHASE: check
           APC_NIGHT_STATE_PATH: .apc-night-state.json
         run: node tools/publish.mjs check
-      - name: Save night publish state
-        if: always() && (github.event_name == 'schedule' || vars.APC_SCHEDULE_ENABLED == 'true')
+      - name: Save night publish state (check)
+        if: success() && github.event_name == 'schedule' && vars.APC_SCHEDULE_ENABLED == 'true'
         uses: actions/cache/save@v4
         with:
           path: .apc-night-state.json
-          key: apc-night-state-${{ github.repository_id }}-${{ github.run_id }}
+          key: apc-night-state-${{ github.repository_id }}-${{ github.run_id }}-check
 
   # Runs submitted code. Holds no key, secret or Environment. Only its pass or fail leaves this job.
   test:
@@ -101,15 +101,12 @@ jobs:
           git fetch --quiet --no-tags --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Restore night publish state
-        if: github.event_name == 'schedule' || vars.APC_SCHEDULE_ENABLED == 'true'
+      - name: Restore night publish state (check leg)
+        if: github.event_name == 'schedule' && vars.APC_SCHEDULE_ENABLED == 'true'
         uses: actions/cache/restore@v4
         with:
           path: .apc-night-state.json
-          key: apc-night-state-${{ github.repository_id }}-${{ github.run_id }}
-          restore-keys: |
-            apc-night-state-${{ github.repository_id }}-${{ github.run_id }}
-            apc-night-state-${{ github.repository_id }}
+          key: apc-night-state-${{ github.repository_id }}-${{ github.run_id }}-check
       - name: Open or find the draft pull request
         env:
           APC_TOKEN: ${{ secrets.APC_PUBLISHER_TOKEN }}
@@ -122,9 +119,9 @@ jobs:
           APC_SCHEDULE_PHASE: publish
           APC_NIGHT_STATE_PATH: .apc-night-state.json
         run: node tools/publish.mjs publish
-      - name: Save night publish state
-        if: always() && (github.event_name == 'schedule' || vars.APC_SCHEDULE_ENABLED == 'true')
+      - name: Save night publish state (publish)
+        if: success() && github.event_name == 'schedule' && vars.APC_SCHEDULE_ENABLED == 'true'
         uses: actions/cache/save@v4
         with:
           path: .apc-night-state.json
-          key: apc-night-state-${{ github.repository_id }}-${{ github.run_id }}
+          key: apc-night-state-${{ github.repository_id }}-${{ github.run_id }}-publish

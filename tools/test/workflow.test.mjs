@@ -25,8 +25,18 @@ test('uses only the night-state cache Action', () => {
   assert.doesNotMatch(text, /artifact|npm|npx|curl/i);
 });
 
+test('check skips scheduled runs when APC_SCHEDULE_ENABLED is false', () => {
+  assert.match(job.check, /if: github\.ref == 'refs\/heads\/main' && github\.repository_id == '1512495837' && \(github\.event_name != 'schedule' \|\| vars\.APC_SCHEDULE_ENABLED == 'true'\)/);
+});
+
+test('night cache restore and save keys are split per leg', () => {
+  assert.match(text, /apc-night-state-\$\{\{ github\.repository_id \}\}-\$\{\{ github\.run_id \}\}-check/);
+  assert.match(text, /apc-night-state-\$\{\{ github\.repository_id \}\}-\$\{\{ github\.run_id \}\}-publish/);
+  assert.doesNotMatch(text, /if: always\(\) && \(github\.event_name == 'schedule'/);
+});
+
 test('check holds the room key and cannot write', () => {
-  assert.match(job.check, /if: github\.ref == 'refs\/heads\/main' && github\.repository_id == '1512495837'/);
+  assert.match(job.check, /permissions: \{\}/);
   assert.match(job.check, /    permissions: \{\}\n    environment:\n      name: apc-publisher\n      deployment: false\n/);
   assert.ok(expressions(job.check).includes('secrets.APC_PUBLISHER_TOKEN'));
   assert.ok(expressions(job.check).includes("github.event_name == 'schedule' && '1' || '0'"));
@@ -36,6 +46,10 @@ test('test holds nothing and returns nothing', () => {
   assert.match(job.test, /    permissions: \{\}\n    steps:/);
   assert.doesNotMatch(job.test, /environment:|outputs:\n|secrets|token/i);
   assert.deepEqual(expressions(job.test), ['needs.check.outputs.payload']);
+});
+
+test('B1_DEFERRED: test job env still lists APC_PAYLOAD until designer payload transfer', () => {
+  assert.match(job.test, /APC_PAYLOAD: \$\{\{ needs\.check\.outputs\.payload \}\}/);
 });
 
 test('publish takes a hash and a result, never the payload', () => {

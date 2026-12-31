@@ -46,7 +46,7 @@ test('disabled schedule is idle without touching the room', async () => {
     fetch: hub.fetch, env: { ...common, APC_SCHEDULE_ATTEMPT: '1', APC_SCHEDULE_ENABLED: 'false' },
     baseFiles: f.baseFiles, now: () => KST_IN, log: l => lines.push(l), output: () => {}
   });
-  assert.equal(status, 1);
+  assert.equal(status, 0);
   assert.deepEqual(lines, ['apc-publish: schedule_idle']);
   assert.equal(hub.log.filter(r => r.path?.includes('tasks')).length, 0);
 });
@@ -85,8 +85,8 @@ test('scheduled check then publish respects duplicate cap', async t => {
   assert.equal(state.published, 1);
   const lines = [];
   const status = await run('check', { ...ctx('check'), log: l => lines.push(l), output: () => {} });
-  assert.equal(status, 1);
-  assert.ok(lines.some(l => l.includes('nothing_to_publish') || l.includes('schedule_limit_published')));
+  assert.equal(status, 0);
+  assert.ok(lines.some(l => l.includes('nothing_to_publish')));
 });
 
 test('publish limit stops new work but allows nothing_to_publish code', async t => {

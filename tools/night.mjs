@@ -1,5 +1,5 @@
 // Night schedule selection, state, and workroom paging for apc-publish. See tools/README.md.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 
 export const STATE_VERSION = 1;
 export const NIGHT_ATTEMPTS_MAX = 24;
@@ -12,6 +12,11 @@ export const KST_OFFSET_MS = 9 * 3600_000;
 
 export const COMPLETED_TASK_ID = 'tsk_7624da4b92904a7081e83e2c166968aa';
 export const COMPLETED_REPLY_PREFIX = 'apc-pr-'; // msg_2274 is receipt for PR14 submission
+
+export const SCHEDULE_OK_EXIT = new Set([
+  'schedule_idle', 'schedule_outside_window', 'schedule_limit_attempts',
+  'schedule_limit_published', 'schedule_deferred', 'nothing_to_publish'
+]);
 
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);
@@ -54,15 +59,23 @@ export function emptyState(seqFloor = 1) {
   return { v: STATE_VERSION, night: null, attempts: 0, published: 0, recoveries: 0, seq_floor: seqFloor, selected: null, tasks: {}, meter: { hub_reads: 0, github_writes: 0 } };
 }
 
-export function loadState(path) {
+export function parseState(raw) {
+  const data = JSON.parse(raw);
+  if (!plain(data) || data.v !== STATE_VERSION) return null;
+  if (!plain(data.tasks)) data.tasks = {};
+  if (!plain(data.meter)) data.meter = { hub_reads: 0, github_writes: 0 };
+  return data;
+}
+
+/** Missing file → empty. Existing but bad → null (caller fail-closes). */
+export function loadState(path, { failClosed = false } = {}) {
+  if (!path || !existsSync(path)) return emptyState();
   try {
-    const data = JSON.parse(readFileSync(path, 'utf8'));
-    if (!plain(data) || data.v !== STATE_VERSION) return emptyState();
-    if (!plain(data.tasks)) data.tasks = {};
-    if (!plain(data.meter)) data.meter = { hub_reads: 0, github_writes: 0 };
+    const data = parseState(readFileSync(path, 'utf8'));
+    if (!data) return failClosed ? null : emptyState();
     return data;
   } catch {
-    return emptyState();
+    return failClosed ? null : emptyState();
   }
 }
 
@@ -74,6 +87,10 @@ export function rollState(state, now, seqFloor) {
   const key = nightKey(now);
   if (state.night !== key) Object.assign(state, emptyState(seqFloor), { night: key });
   else state.night = key;
+}
+
+export function canRecover(state) {
+  return state.recoveries < NIGHT_RECOVERY_MAX;
 }
 
 export function gateSchedule(state, env, now) {
@@ -88,8 +105,19 @@ export function gateSchedule(state, env, now) {
   return { mode: 'schedule', attempt };
 }
 
+/** Publish leg: attempts already charged in check; do not block the 24th check→publish pair. */
+export function gateSchedulePublish(state, env, now) {
+  const attempt = scheduleAttempt(env);
+  if (attempt === null || attempt === 0) return { mode: 'manual' };
+  if (!scheduleEnabled(env)) return { mode: 'idle', code: 'schedule_idle' };
+  if (!inNightWindow(now)) return { mode: 'idle', code: 'schedule_outside_window' };
+  rollState(state, now, state.seq_floor);
+  return { mode: 'schedule', attempt };
+}
+
 function hasRecoverable(state) {
-  return Object.values(state.tasks).some(row => row?.phase === 'recover' || row?.phase === 'pending');
+  return Object.values(state.tasks).some(row => row?.phase === 'recover' ||
+    (row?.phase === 'pending' && state.selected?.task_id));
 }
 
 export function isFrozenCompleted(task) {
@@ -122,7 +150,7 @@ export async function readWorkroom(room, config, seqFloor, meter) {
   return { tasks, complete: !hasMore, lead };
 }
 
-function apcTask(task, config, now) {
+function apcTask(task, config) {
   return plain(task) && task.room_id === config.room && task.kind === 'grok-duet-auto' && task.guarded === 1 &&
     Number.isSafeInteger(task.seq) && task.seq >= 1 && isId(task.id) && isId(task.source_message_id) && isId(task.active_submission_id);
 }
@@ -135,16 +163,21 @@ function submissionFor(task, submissions) {
 export function rankCandidates({ tasks, config, now, state, windowMs }) {
   const rows = [];
   for (const task of tasks) {
-    if (!apcTask(task, config, now) || isFrozenCompleted(task)) continue;
+    if (!apcTask(task, config) || isFrozenCompleted(task)) continue;
     const row = taskRow(state, task.id);
-    if (row.phase === 'published' || row.phase === 'skipped') continue;
+    if (row.phase === 'published' || row.phase === 'skipped' || row.phase === 'failed') continue;
+    if (row.phase === 'pending' && state.selected?.task_id !== task.id) {
+      row.phase = 'skipped';
+      continue;
+    }
     const submission = submissionFor(task, task.submissions);
     const approved = task.status === 'done' && submission?.review_status === 'approved';
     const finished = task.finished_at ? Date.parse(task.finished_at) : NaN;
     const fresh = Number.isFinite(finished) && now - finished <= windowMs && now - finished >= -300_000;
     rows.push({ task, submission, row, approved, fresh, finished: finished || 0 });
   }
-  const recover = rows.filter(r => r.row.phase === 'recover' || r.row.phase === 'pending');
+  const recover = rows.filter(r => r.row.phase === 'recover' ||
+    (r.row.phase === 'pending' && state.selected?.task_id === r.task.id));
   const pool = recover.length ? recover : rows.filter(r => r.approved && r.fresh);
   pool.sort((a, b) => {
     const pri = (r) => (r.row.phase === 'recover' ? 0 : r.row.phase === 'pending' ? 1 : 2);
@@ -170,6 +203,11 @@ export function selectScheduled(state, env, now, workroom, config) {
   return { mode: 'schedule', attempt: gate.attempt, task: chosen.task };
 }
 
+export function undoScheduledAttempt(state) {
+  if (state.attempts > 0) state.attempts -= 1;
+  delete state.selected;
+}
+
 export function notePublished(state, taskId) {
   const row = taskRow(state, taskId);
   if (row.phase !== 'published') state.published += 1;
@@ -179,24 +217,37 @@ export function notePublished(state, taskId) {
 
 export function noteFailed(state, taskId, code, { recoverable = false } = {}) {
   const row = taskRow(state, taskId);
-  row.phase = recoverable ? 'recover' : 'failed';
-  row.last_code = code;
-  if (recoverable) {
+  if (recoverable && canRecover(state)) {
+    row.phase = 'recover';
     state.recoveries += 1;
-    needRecoveryCap(state);
+  } else {
+    row.phase = 'failed';
   }
+  row.last_code = code;
   if (state.selected?.task_id === taskId) delete state.selected;
-}
-
-function needRecoveryCap(state) {
-  if (state.recoveries > NIGHT_RECOVERY_MAX) state.recoveries = NIGHT_RECOVERY_MAX;
 }
 
 export function markReadRetry(state, taskId) {
   const row = taskRow(state, taskId);
   if (row.read_retry) return false;
   row.read_retry = 1;
+  row.phase = 'recover';
   return true;
+}
+
+export function noteSkipped(state, taskId) {
+  const row = taskRow(state, taskId);
+  row.phase = 'skipped';
+  if (state.selected?.task_id === taskId) delete state.selected;
+}
+
+const TRANSIENT_READ = new Set(['hub_unavailable']);
+
+export function scheduledFailure(state, taskId, code) {
+  if (!state || !taskId) return;
+  if (TRANSIENT_READ.has(code) && canRecover(state) && markReadRetry(state, taskId)) return;
+  const writeUncertain = code === 'github_unavailable';
+  noteFailed(state, taskId, code, { recoverable: writeUncertain && canRecover(state) });
 }
 
 export function assertLead(workroom, now) {
