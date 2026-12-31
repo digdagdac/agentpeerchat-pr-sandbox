@@ -14,7 +14,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Reads the room and runs submitted tests in-process after a hub one-shot grant (no payload in job outputs). Holds the room key.
   check:
     if: github.ref == 'refs/heads/main' && github.repository_id == '1512495837' && (github.event_name != 'schedule' || vars.APC_SCHEDULE_ENABLED == 'true')
     runs-on: ubuntu-24.04
@@ -25,7 +24,7 @@ jobs:
       deployment: false
     outputs:
       digest: ${{ steps.check.outputs.digest }}
-      test_result: ${{ steps.test.outcome }}
+      test_ref: ${{ steps.check.outputs.test_ref }}
     steps:
       - name: Fetch this main commit
         shell: bash
@@ -44,20 +43,42 @@ jobs:
           APC_SCHEDULE_ENABLED: ${{ vars.APC_SCHEDULE_ENABLED || 'false' }}
           APC_SCHEDULE_PHASE: check
         run: node tools/publish.mjs check
-      - name: Test the submitted files
-        id: test
-        if: steps.check.outputs.digest != ''
-        env:
-          APC_TOKEN: ${{ secrets.APC_PUBLISHER_TOKEN }}
-          APC_CONFIG: ${{ secrets.APC_PUBLISHER_CONFIG }}
-          APC_TEST_REF: ${{ steps.check.outputs.test_ref }}
-          APC_DIGEST: ${{ steps.check.outputs.digest }}
-        run: node tools/publish.mjs test
 
-  # Writes. Runs no submitted code, reads the room again and takes only a hash and a result from check.
-  publish:
+  # OIDC test-prep only (no room token). Staging stays on the runner; not uploaded as artifact/cache/output body.
+  test:
     needs: check
-    if: ${{ !cancelled() && needs.check.result == 'success' && needs.check.outputs.digest != '' }}
+    if: needs.check.outputs.digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      id-token: write
+    outputs:
+      test_result: ${{ steps.test-run.outcome }}
+    steps:
+      - name: Fetch this main commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git fetch --quiet --no-tags --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Prepare isolated test workspace
+        id: test-prep
+        env:
+          APC_HUB_URL: ${{ vars.APC_HUB_URL }}
+          APC_TEST_REF: ${{ needs.check.outputs.test_ref }}
+          APC_DIGEST: ${{ needs.check.outputs.digest }}
+        run: node tools/publish.mjs test-prep
+      - name: Run submitted tests in isolation
+        id: test-run
+        env:
+          APC_TEST_STAGING_DIR: ${{ steps.test-prep.outputs.staging_dir }}
+        run: node tools/publish.mjs test-run
+
+  publish:
+    needs: [check, test]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.test.result == 'success' && needs.check.outputs.digest != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
@@ -80,7 +101,7 @@ jobs:
           APC_TOKEN: ${{ secrets.APC_PUBLISHER_TOKEN }}
           APC_CONFIG: ${{ secrets.APC_PUBLISHER_CONFIG }}
           APC_DIGEST: ${{ needs.check.outputs.digest }}
-          APC_TEST_RESULT: ${{ needs.check.outputs.test_result }}
+          APC_TEST_RESULT: ${{ needs.test.outputs.test_result }}
           GH_TOKEN: ${{ github.token }}
           APC_SCHEDULE_ATTEMPT: ${{ github.event_name == 'schedule' && '1' || '0' }}
           APC_SCHEDULE_ENABLED: ${{ vars.APC_SCHEDULE_ENABLED || 'false' }}

@@ -2,12 +2,15 @@
 // Every string from the room is untrusted. Logs carry one code from REASONS or STATES and nothing else.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  ledgerActive, loadLedgerState, mintTestGrant, redeemTestGrant, saveLedgerState
+  ledgerActive, loadLedgerState, mintTestGrant, redeemTestGrant, redeemTestGrantOidc, saveLedgerState
 } from './ledger.mjs';
+import { githubOidcJwt } from './oidc.mjs';
 import {
   SCHEDULE_OK_EXIT, assertLead, emptyState, gateSchedule, gateSchedulePublish,
   notePublished, noteSkipped, readWorkroom, scheduleAttempt, scheduleEnabled,
@@ -30,9 +33,9 @@ export const REASONS = {
   content_changed: false, source_not_owner: false, wrong_context: false, config_invalid: false, wrong_identity: false, payload_invalid: false, nothing_to_publish: false,
   hub_denied: false, hub_unavailable: false, reply_limited: false, reply_conflict: false, github_denied: false, github_unavailable: false, internal_error: false,
   schedule_idle: false, schedule_outside_window: false, schedule_limit_attempts: false, schedule_limit_published: false, schedule_deferred: false,
-  state_corrupt: false, state_unavailable: false
+  state_corrupt: false, state_unavailable: false, oidc_unavailable: false
 };
-const STATES = ['ready', 'tests_passed', 'published'];
+const STATES = ['ready', 'tests_passed', 'isolated_passed', 'published'];
 
 class Stop extends Error {
   constructor(code) { super(code); this.code = code; }
@@ -108,8 +111,22 @@ async function call(fetch, url, { method = 'GET', headers, body, trouble }) {
   } catch { return stop(trouble); }
 }
 
-function settings(env) {
+function contextOk(env) {
   need(env.GITHUB_REPOSITORY === REPO && env.GITHUB_REPOSITORY_ID === String(REPO_ID) && env.GITHUB_REF === MAIN && isSha(env.GITHUB_SHA), 'wrong_context');
+}
+
+function hubUrl(env) {
+  if (typeof env.APC_HUB_URL === 'string' && env.APC_HUB_URL.startsWith('https://')) return env.APC_HUB_URL.replace(/\/$/, '');
+  try {
+    const config = JSON.parse(env.APC_CONFIG);
+    const url = new URL(config.url);
+    need(url.protocol === 'https:', 'config_invalid');
+    return url.origin;
+  } catch { stop('config_invalid'); }
+}
+
+function settings(env) {
+  contextOk(env);
   let config, url;
   try { config = JSON.parse(env.APC_CONFIG); url = new URL(config.url); } catch { stop('config_invalid'); }
   need(exact(config, ['url', 'room', 'owner', 'author', 'reviewer']) && url.protocol === 'https:' && url.origin === config.url, 'config_invalid');
@@ -302,6 +319,41 @@ function suite(dir, timeout) {
   return Number(end[1]);
 }
 
+function ensureStaging(env) {
+  const dir = env.APC_TEST_STAGING_DIR ?? mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), 'apc-test-'));
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  mkdirSync(join(dir, 'test'), { recursive: true });
+  return dir;
+}
+
+export async function testPrep(ctx) {
+  contextOk(ctx.env);
+  need(typeof ctx.env.APC_TEST_REF === 'string' && ctx.env.APC_TEST_REF.length && typeof ctx.env.APC_DIGEST === 'string' && /^[0-9a-f]{64}$/.test(ctx.env.APC_DIGEST), 'payload_invalid');
+  need(!ctx.env.APC_TOKEN && !ctx.env.GH_TOKEN, 'config_invalid');
+  const jwt = await githubOidcJwt(ctx.env);
+  const hub = hubUrl(ctx.env);
+  const payload = await redeemTestGrantOidc(ctx.fetch, hub, { ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, env: ctx.env, oidcJwt: jwt });
+  const dir = ensureStaging(ctx.env);
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
+    digest: ctx.env.APC_DIGEST,
+    payload,
+    baseFiles: Buffer.from(JSON.stringify(ctx.baseFiles)).toString('base64')
+  }), { mode: 0o600 });
+  ctx.output?.({ stagingDir: dir });
+  return dir;
+}
+
+export function testRun(ctx) {
+  const dir = ctx.env.APC_TEST_STAGING_DIR;
+  need(typeof dir === 'string' && dir.length, 'payload_invalid');
+  need(!ctx.env.APC_TOKEN && !ctx.env.APC_CONFIG, 'config_invalid');
+  const childEnv = Object.fromEntries(['PATH', 'HOME', 'SystemRoot'].filter(name => process.env[name]).map(name => [name, process.env[name]]));
+  const child = spawnSync(process.execPath, [fileURLToPath(new URL('./isolated-test.mjs', import.meta.url)), dir],
+    { cwd: ctx.dir, env: childEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL' });
+  need(child.status === 0 && !child.error, 'tests_failed');
+  return 'isolated_passed';
+}
+
 export function runTests({ dir, payload, timeout = 30_000 }) { // payload is base64 JSON of allowed files only
   let files;
   try { files = JSON.parse(Buffer.from(payload, 'base64').toString('utf8')); } catch { stop('payload_invalid'); }
@@ -373,7 +425,13 @@ export async function run(mode, ctx) {
       const result = await check(ctx);
       if (result) ctx.output(result);
       code = result ? 'ready' : 'nothing_to_publish';
+    } else if (mode === 'test-prep') {
+      await testPrep(ctx);
+      code = 'ready';
+    } else if (mode === 'test-run') {
+      code = testRun(ctx);
     } else if (mode === 'test') {
+      need(ctx.env.APC_ALLOW_LEGACY_TEST === '1', 'config_invalid');
       const config = settings(ctx.env);
       need(typeof ctx.env.APC_TEST_REF === 'string' && ctx.env.APC_TEST_REF.length && typeof ctx.env.APC_DIGEST === 'string' && /^[0-9a-f]{64}$/.test(ctx.env.APC_DIGEST), 'payload_invalid');
       const payload = await redeemTestGrant(ctx.fetch, config, { ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, authHeader: authHeader(ctx.env) });
@@ -403,6 +461,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   process.exitCode = await run(process.argv[2], {
     dir, fetch, env: process.env, now: Date.now, log: line => console.log(line),
     baseFiles: Object.fromEntries(PATHS.map(path => [path, readFileSync(join(dir, path), 'utf8')])),
-    output: ({ digest, testRef }) => appendFileSync(process.env.GITHUB_OUTPUT, `digest=${digest}\ntest_ref=${testRef}\n`)
+    output: out => {
+      if (!process.env.GITHUB_OUTPUT) return;
+      if (out.digest) appendFileSync(process.env.GITHUB_OUTPUT, `digest=${out.digest}\ntest_ref=${out.testRef}\n`);
+      if (out.stagingDir) appendFileSync(process.env.GITHUB_OUTPUT, `staging_dir=${out.stagingDir}\n`);
+    }
   });
 }

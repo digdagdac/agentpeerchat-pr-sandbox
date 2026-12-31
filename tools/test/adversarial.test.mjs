@@ -123,6 +123,9 @@ test('B5 markReadRetry and recovery cap', () => {
 });
 
 test('B1 contract: workflow exposes test_ref and digest only, not APC_PAYLOAD', () => {
-  assert.doesNotMatch(yml, /APC_PAYLOAD|outputs\.payload/i);
-  assert.match(yml, /APC_TEST_REF: \$\{\{ steps\.check\.outputs\.test_ref \}\}/);
+  assert.doesNotMatch(yml, /APC_PAYLOAD|outputs\.payload|upload-artifact/i);
+  assert.match(yml, /APC_TEST_REF: \$\{\{ needs\.check\.outputs\.test_ref \}\}/);
+  assert.match(yml, /id-token: write/);
+  const testJob = yml.split('\n  test:')[1]?.split('\n  publish:')[0] ?? '';
+  assert.doesNotMatch(testJob, /APC_TOKEN|APC_CONFIG/);
 });

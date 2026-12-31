@@ -67,27 +67,43 @@ export function mockHub({ summary = answer(), task = {}, submission = {}, messag
     const body = init.body ? JSON.parse(init.body) : undefined;
     hub.log.push({ method, path: pathname, headers: init.headers, body });
     if (origin !== config.url || init.redirect !== 'error') throw Error('unexpected target or redirect mode');
-    if (init.headers.Authorization !== `Bearer ${HUB_TOKEN}`) return reply(401, { error: { code: 'unauthorized' } });
     const forced = hub.override?.(method, pathname);
     if (forced) return forced;
+    const authHeader = init.headers.Authorization ?? init.headers.authorization ?? '';
+    const publisherRoute = pathname.startsWith('/api/v1/publisher/');
+    if (!publisherRoute && authHeader !== `Bearer ${HUB_TOKEN}`) return reply(401, { error: { code: 'unauthorized' } });
     if (pathname === '/api/v1/me') return reply(200, { principal: hub.me });
     if (pathname === '/api/v1/publisher/night/state' && method === 'GET') {
+      if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
       if (hub.ledgerRaw !== null) return new Response(hub.ledgerRaw, { status: 200, headers: { 'content-type': 'application/json' } });
       return new Response(`${JSON.stringify(hub.ledgerState)}\n`, { status: 200, headers: { 'content-type': 'application/json' } });
     }
     if (pathname === '/api/v1/publisher/night/state' && method === 'PUT') {
+      if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
       hub.ledgerState = JSON.parse(init.body);
       return reply(204);
     }
     if (pathname === '/api/v1/publisher/test-grants' && method === 'POST') {
+      if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
       const ref = randomBytes(16).toString('hex');
       hub.testGrants.set(ref, { ...body, used: false });
       return reply(201, { ref });
     }
+    if (pathname.match(/^\/api\/v1\/publisher\/test-grants\/[^/]+\/redeem$/) && method === 'POST') {
+      const ref = pathname.split('/').at(-2);
+      const grant = hub.testGrants.get(ref);
+      const auth = init.headers?.Authorization ?? init.headers?.authorization ?? '';
+      if (!auth.startsWith('Bearer ') || auth.includes(HUB_TOKEN)) return reply(403, { error: { code: 'hub_denied' } });
+      if (!grant || grant.oidcUsed) return reply(grant ? 410 : 404);
+      if (body?.digest !== grant.digest) return reply(409);
+      grant.oidcUsed = true;
+      return reply(200, { digest: grant.digest, payload: grant.payload });
+    }
     if (pathname.startsWith('/api/v1/publisher/test-grants/') && method === 'GET') {
+      if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
       const ref = pathname.split('/').pop();
       const grant = hub.testGrants.get(ref);
-      if (!grant || grant.used) return reply(grant ? 410 : 404);
+      if (!grant || grant.used || grant.oidcUsed) return reply(grant ? 410 : 404);
       grant.used = true;
       return reply(200, { digest: grant.digest, payload: grant.payload });
     }

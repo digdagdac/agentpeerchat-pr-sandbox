@@ -68,7 +68,23 @@ export async function mintTestGrant(fetch, config, { digest, payload, env, authH
   throw Object.assign(new Error('hub_unavailable'), { code: 'hub_unavailable' });
 }
 
-/** Redeem grant once; digest must match. */
+/** OIDC-only redeem (test-prep). Publisher room token must not work here in hub. */
+export async function redeemTestGrantOidc(fetch, hubUrl, { ref, digest, env, oidcJwt }) {
+  const repositoryId = repoId(env);
+  const reply = await fetch(`${hubUrl}/api/v1/publisher/test-grants/${encodeURIComponent(ref)}/redeem`, {
+    method: 'POST', redirect: 'error',
+    headers: { Authorization: `Bearer ${oidcJwt}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ repository_id: repositoryId, digest })
+  });
+  if (reply.status === 403) throw Object.assign(new Error('hub_denied'), { code: 'hub_denied' });
+  if (reply.status === 409 || reply.status === 410 || reply.status === 404) throw Object.assign(new Error('payload_invalid'), { code: 'payload_invalid' });
+  if (!reply.ok) throw Object.assign(new Error('hub_unavailable'), { code: 'hub_unavailable' });
+  const data = await reply.json();
+  if (data.digest !== digest || typeof data.payload !== 'string') throw Object.assign(new Error('payload_invalid'), { code: 'payload_invalid' });
+  return data.payload;
+}
+
+/** Legacy publisher-token redeem (manual fallback / isolated hub mock GET). */
 export async function redeemTestGrant(fetch, config, { ref, digest, authHeader }) {
   const reply = await fetch(`${config.url}/api/v1/publisher/test-grants/${encodeURIComponent(ref)}`, {
     method: 'GET', redirect: 'error', headers: { Authorization: authHeader }
