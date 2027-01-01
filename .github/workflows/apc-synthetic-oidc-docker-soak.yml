@@ -3,6 +3,10 @@ name: APC synthetic OIDC Docker soak
 
 on:
   workflow_dispatch:
+  # GitHub only registers workflow_dispatch for default-branch workflows; this branch push starts one soak run.
+  push:
+    branches:
+      - ops/item164-synthetic-oidc-docker-20260101
 
 permissions: {}
 
