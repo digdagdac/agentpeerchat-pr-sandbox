@@ -1,0 +1,116 @@
+// Contract §2.3: run submitted tests with network and host FS boundaries (not same-user subprocess alone).
+import { spawnSync } from 'node:child_process';
+import { dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const TOOL_DIR = fileURLToPath(new URL('.', import.meta.url));
+const ISOLATED = fileURLToPath(new URL('./isolated-test.mjs', import.meta.url));
+const ISOLATION_GUARD = pathToFileURL(fileURLToPath(new URL('./isolation-guard.mjs', import.meta.url))).href;
+
+function mode(env) {
+  const raw = env.APC_TEST_ISOLATION_MODE ?? env.APC_TEST_ISOLATION ?? 'auto';
+  return typeof raw === 'string' && raw.length ? raw : 'auto';
+}
+
+function supportsPermission() {
+  const r = spawnSync(process.execPath, ['--permission', '-e', 'process.exit(0)'], { encoding: 'utf8', timeout: 10_000 });
+  return r.status === 0 && !r.error;
+}
+
+function dockerOk() {
+  if (process.platform === 'win32') return false;
+  const r = spawnSync('docker', ['version'], { encoding: 'utf8', timeout: 15_000, stdio: 'ignore' });
+  return r.status === 0 && !r.error;
+}
+
+function minimalEnv() {
+  return Object.fromEntries(['PATH', 'HOME', 'SystemRoot', 'USERPROFILE', 'TEMP', 'TMP']
+    .filter(name => process.env[name]).map(name => [name, process.env[name]]));
+}
+
+function spawnPermission({ dir, payload, timeout }) {
+  const env = minimalEnv();
+  env.APC_ISOLATION_ROOT = dir;
+  const nodeRoot = dirname(process.execPath);
+  const args = [
+    '--permission',
+    `--allow-fs-read=${dir}`,
+    `--allow-fs-read=${TOOL_DIR}`,
+    `--allow-fs-read=${nodeRoot}`,
+    `--allow-fs-write=${dir}`,
+    '--allow-child-process',
+    '--import', ISOLATION_GUARD,
+    ISOLATED,
+    dir
+  ];
+  return spawnSync(process.execPath, args, {
+    cwd: dir,
+    env,
+    input: payload,
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+    timeout: timeout + 5000,
+    killSignal: 'SIGKILL',
+    maxBuffer: 4_000_000
+  });
+}
+
+function spawnDockerNone({ dir, payload, timeout }) {
+  const image = process.env.APC_TEST_DOCKER_NODE_IMAGE ?? 'node:20-bookworm-slim';
+  return spawnSync('docker', [
+    'run', '--rm', '--network', 'none',
+    '-v', `${dir}:/work`,
+    '-v', `${ISOLATED}:/opt/apc/isolated-test.mjs:ro`,
+    '-w', '/work',
+    '-i',
+    image,
+    'node', '/opt/apc/isolated-test.mjs', '/work'
+  ], {
+    env: minimalEnv(),
+    input: payload,
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+    timeout: timeout + 30_000,
+    killSignal: 'SIGKILL',
+    maxBuffer: 4_000_000
+  });
+}
+
+/** @returns {import('node:child_process').SpawnSyncReturns<string>} */
+export function spawnIsolatedTest({ dir, payload, env = process.env, timeout = 60_000 }) {
+  const chosen = mode(env);
+  if (chosen === 'subprocess') {
+    const env = minimalEnv();
+    env.APC_ISOLATION_ROOT = dir;
+    return spawnSync(process.execPath, [ISOLATED, dir], {
+      cwd: dir,
+      env,
+      input: payload,
+      encoding: 'utf8',
+      stdio: ['pipe', 'pipe', 'pipe'],
+      timeout: timeout + 5000,
+      killSignal: 'SIGKILL',
+      maxBuffer: 4_000_000
+    });
+  }
+  if (chosen === 'docker') {
+    if (!dockerOk()) return { status: 127, stdout: '', stderr: 'docker_unavailable', error: new Error('docker_unavailable') };
+    return spawnDockerNone({ dir, payload, timeout });
+  }
+  if (chosen === 'permission') {
+    if (!supportsPermission()) return { status: 127, stdout: '', stderr: 'permission_unavailable', error: new Error('permission_unavailable') };
+    return spawnPermission({ dir, payload, timeout });
+  }
+  // auto: docker on Linux CI when present, else Node permission model, else fail-closed
+  if (chosen === 'auto' && dockerOk()) return spawnDockerNone({ dir, payload, timeout });
+  if (supportsPermission()) return spawnPermission({ dir, payload, timeout });
+  return { status: 127, stdout: '', stderr: 'isolation_unavailable', error: new Error('isolation_unavailable') };
+}
+
+export function needIsolation(child) {
+  if (child.status === 127 && (child.stderr?.includes('isolation_unavailable') || child.error?.message === 'isolation_unavailable')) {
+    const err = new Error('isolation_unavailable');
+    err.code = 'isolation_unavailable';
+    throw err;
+  }
+}

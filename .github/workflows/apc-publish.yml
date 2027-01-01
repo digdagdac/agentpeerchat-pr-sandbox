@@ -52,6 +52,8 @@ jobs:
     timeout-minutes: 3
     permissions:
       id-token: write
+    outputs:
+      test_claim_secret: ${{ steps.test-prep.outputs.test_claim_secret }}
     steps:
       - name: Fetch this main commit
         shell: bash
@@ -62,6 +64,7 @@ jobs:
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Verify OIDC against hub grant
+        id: test-prep
         env:
           APC_HUB_URL: ${{ vars.APC_HUB_URL }}
           APC_TEST_REF: ${{ needs.check.outputs.test_ref }}
@@ -93,7 +96,7 @@ jobs:
           APC_HUB_URL: ${{ vars.APC_HUB_URL }}
           APC_TEST_REF: ${{ needs.check.outputs.test_ref }}
           APC_DIGEST: ${{ needs.check.outputs.digest }}
-          GITHUB_RUN_ID: ${{ github.run_id }}
+          APC_TEST_CLAIM_SECRET: ${{ needs.test-prep.outputs.test_claim_secret }}
         run: node tools/publish.mjs test-run
 
   publish:

@@ -113,7 +113,7 @@ export function mockHub({ summary = answer(), task = {}, submission = {}, messag
     if (pathname === '/api/v1/publisher/test-grants' && method === 'POST') {
       if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
       const ref = randomBytes(16).toString('hex');
-      hub.testGrants.set(ref, { ...body, used: false, oidcVerified: false, oidcRunId: null, runClaimed: false });
+      hub.testGrants.set(ref, { ...body, used: false, oidcVerified: false, oidcRunId: null, runClaimed: false, claimSecret: null });
       return reply(201, { ref });
     }
     if (pathname.match(/^\/api\/v1\/publisher\/test-grants\/[^/]+\/redeem$/) && method === 'POST') {
@@ -125,12 +125,17 @@ export function mockHub({ summary = answer(), task = {}, submission = {}, messag
       if (body?.digest !== grant.digest) return reply(409);
       grant.oidcVerified = true;
       grant.oidcRunId = 'stub-run';
-      return reply(200, { verified: true, digest: grant.digest });
+      grant.claimSecret = randomBytes(32).toString('hex');
+      return reply(200, { verified: true, digest: grant.digest, claim_secret: grant.claimSecret });
     }
     if (pathname.match(/^\/api\/v1\/publisher\/test-grants\/[^/]+\/claim-run$/) && method === 'POST') {
       const ref = pathname.split('/').at(-2);
       const grant = hub.testGrants.get(ref);
-      if (!grant || !grant.oidcVerified || grant.runClaimed || String(grant.oidcRunId) !== String(body?.run_id)) return reply(403, { error: { code: 'hub_denied' } });
+      const claimAuth = init.headers?.Authorization ?? init.headers?.authorization ?? '';
+      const claimSecret = /^Bearer (\S+)$/.exec(claimAuth)?.[1] ?? '';
+      if (!grant || !grant.oidcVerified || grant.runClaimed || !grant.claimSecret || claimSecret !== grant.claimSecret) {
+        return reply(claimSecret ? 403 : 401, { error: { code: claimSecret ? 'hub_denied' : 'unauthorized' } });
+      }
       if (body?.digest !== grant.digest) return reply(409);
       grant.runClaimed = true;
       grant.used = true;

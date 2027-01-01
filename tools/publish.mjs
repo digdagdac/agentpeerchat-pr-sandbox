@@ -2,15 +2,16 @@
 // Every string from the room is untrusted. Logs carry one code from REASONS or STATES and nothing else.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   confirmPublishPermit, hubLedgerOpen, ledgerActive, loadLedgerState, loadNightCaps,
   claimTestGrantRun, mintTestGrant, redeemTestGrant, redeemTestGrantOidc, reservePublishPermit, saveLedgerState, uncertainPublishPermit
 } from './ledger.mjs';
 import { githubOidcJwt } from './oidc.mjs';
+import { needIsolation, spawnIsolatedTest } from './isolation.mjs';
 import {
   NIGHT_PUBLISH_MAX, SCHEDULE_OK_EXIT, assertLead, emptyState, gateSchedule, gateSchedulePublish,
   notePublished, noteSkipped, readWorkroom, scheduleAttempt, scheduleEnabled,
@@ -33,7 +34,7 @@ export const REASONS = {
   content_changed: false, source_not_owner: false, wrong_context: false, config_invalid: false, wrong_identity: false, payload_invalid: false, nothing_to_publish: false,
   hub_denied: false, hub_unavailable: false, reply_limited: false, reply_conflict: false, github_denied: false, github_unavailable: false, internal_error: false,
   schedule_idle: false, schedule_outside_window: false, schedule_limit_attempts: false, schedule_limit_published: false, schedule_deferred: false,
-  state_corrupt: false, state_unavailable: false, oidc_unavailable: false, schedule_manual_forbidden: false
+  state_corrupt: false, state_unavailable: false, oidc_unavailable: false, schedule_manual_forbidden: false, isolation_unavailable: false
 };
 const STATES = ['ready', 'tests_passed', 'isolated_passed', 'published'];
 
@@ -338,9 +339,12 @@ export async function check(ctx) {
 
 // ---- The test job: no credential, and its only result is pass or fail
 
+const ISOLATION_GUARD = pathToFileURL(fileURLToPath(new URL('./isolation-guard.mjs', import.meta.url))).href;
+
 function suite(dir, timeout) {
   const env = Object.fromEntries(['PATH', 'HOME', 'SystemRoot'].filter(name => process.env[name]).map(name => [name, process.env[name]]));
-  const child = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-timeout=${timeout}`, SPEC],
+  env.APC_ISOLATION_ROOT = dir;
+  const child = spawnSync(process.execPath, ['--import', ISOLATION_GUARD, '--test', '--test-reporter=tap', `--test-timeout=${timeout}`, SPEC],
     { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: timeout + 5000, killSignal: 'SIGKILL', maxBuffer: 4_000_000 });
   const end = /# tests (\d+)\n# suites \d+\n# pass (\d+)\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms [\d.]+\n*$/.exec((child.stdout ?? '').replaceAll('\r\n', '\n'));
   need(child.status === 0 && !child.error && end && end[1] === end[2], 'tests_failed');
@@ -361,37 +365,35 @@ export async function testPrep(ctx) {
   need(!ctx.env.APC_TOKEN && !ctx.env.GH_TOKEN, 'config_invalid');
   const jwt = await githubOidcJwt(ctx.env);
   const hub = hubUrl(ctx.env);
-  await redeemTestGrantOidc(ctx.fetch, hub, {
-    ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, env: ctx.env, oidcJwt: jwt, runId: ctx.env.GITHUB_RUN_ID
+  const claimSecret = await redeemTestGrantOidc(ctx.fetch, hub, {
+    ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, env: ctx.env, oidcJwt: jwt
   });
+  ctx.output?.({ test_claim_secret: claimSecret });
   return 'oidc_verified';
 }
 
 export async function testRun(ctx) {
   need(typeof ctx.env.APC_TEST_REF === 'string' && ctx.env.APC_TEST_REF.length, 'payload_invalid');
   need(typeof ctx.env.APC_DIGEST === 'string' && /^[0-9a-f]{64}$/.test(ctx.env.APC_DIGEST), 'payload_invalid');
-  need(typeof ctx.env.GITHUB_RUN_ID === 'string' && ctx.env.GITHUB_RUN_ID.length, 'wrong_context');
+  need(typeof ctx.env.APC_TEST_CLAIM_SECRET === 'string' && ctx.env.APC_TEST_CLAIM_SECRET.length >= 16, 'payload_invalid');
   need(typeof hubUrl(ctx.env) === 'string', 'config_invalid');
   need(!ctx.env.APC_TOKEN && !ctx.env.APC_CONFIG, 'config_invalid');
   const hub = hubUrl(ctx.env);
   const payload = await claimTestGrantRun(ctx.fetch, hub, {
-    ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, env: ctx.env, runId: ctx.env.GITHUB_RUN_ID
+    ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, env: ctx.env, claimSecret: ctx.env.APC_TEST_CLAIM_SECRET
   });
   const dir = mkdtempSync(join(ctx.env.RUNNER_TEMP || tmpdir(), 'apc-test-run-'));
   try {
     mkdirSync(join(dir, 'src'), { recursive: true });
     mkdirSync(join(dir, 'test'), { recursive: true });
-    const childEnv = Object.fromEntries(['PATH', 'HOME', 'SystemRoot'].filter(name => process.env[name]).map(name => [name, process.env[name]]));
-    const manifestPath = join(dir, 'manifest.json');
-    writeFileSync(manifestPath, JSON.stringify({
+    const stdinBody = JSON.stringify({
       digest: ctx.env.APC_DIGEST,
       payload,
       baseFiles: Buffer.from(JSON.stringify(ctx.baseFiles)).toString('base64')
-    }), { mode: 0o600 });
-    const child = spawnSync(process.execPath, [fileURLToPath(new URL('./isolated-test.mjs', import.meta.url)), dir],
-      { cwd: ctx.dir, env: childEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL' });
+    });
+    const child = spawnIsolatedTest({ dir, payload: stdinBody, env: ctx.env, timeout: 60_000 });
+    needIsolation(child);
     need(child.status === 0 && !child.error, 'tests_failed');
-    need(!existsSync(manifestPath), 'tests_failed');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -507,6 +509,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     output: out => {
       if (!process.env.GITHUB_OUTPUT) return;
       if (out.digest) appendFileSync(process.env.GITHUB_OUTPUT, `digest=${out.digest}\ntest_ref=${out.testRef}\n`);
+      if (out.test_claim_secret) appendFileSync(process.env.GITHUB_OUTPUT, `test_claim_secret=${out.test_claim_secret}\n`);
       if (out.stagingDir) appendFileSync(process.env.GITHUB_OUTPUT, `staging_dir=${out.stagingDir}\n`);
     }
   });

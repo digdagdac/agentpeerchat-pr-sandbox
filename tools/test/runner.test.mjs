@@ -54,7 +54,7 @@ test('kills submitted code that hangs', { timeout: 30_000 }, async t => {
 test('the child sees none of the environment of the job', async t => {
   process.env.APC_MARKER = 'marker-environment-0003'; process.env.GITHUB_OUTPUT = 'marker-output-0004';
   t.after(() => { delete process.env.APC_MARKER; delete process.env.GITHUB_OUTPUT; });
-  const names = `Object.keys(process.env).filter(k => /^(APC|GITHUB|ACTIONS|RUNNER|GH)_/.test(k))`;
+  const names = `Object.keys(process.env).filter(k => /^(APC|GITHUB|ACTIONS|RUNNER|GH)_/.test(k) && k !== 'APC_ISOLATION_ROOT')`;
   const dir = await repo(t);
   runTests({ dir, payload: payload({ 'test/sum.test.mjs': `${baseFiles['test/sum.test.mjs']}\ntest('empty', () => { assert.deepEqual(${names}, []); });\n` }) });
 });
@@ -63,14 +63,15 @@ test('nothing the child prints reaches the log', async t => {
   const dir = await repo(t);
   const hub = f.mockHub();
   const { digest, testRef } = await check({ fetch: hub.fetch, env: runEnv, baseFiles, now: () => f.NOW, log: () => {}, output: () => {} });
+  let claimSecret;
   await testPrep({
     fetch: hub.fetch, dir, baseFiles, now: () => f.NOW,
     env: { ...prepEnv, APC_TEST_REF: testRef, APC_DIGEST: digest, GITHUB_RUN_ID: 'stub-run' },
-    log: () => {}, output: () => {}
+    log: () => {}, output: o => { claimSecret = o.test_claim_secret; }
   });
   await testRun({
     fetch: hub.fetch, dir, baseFiles,
-    env: { ...prepEnv, APC_TEST_REF: testRef, APC_DIGEST: digest, GITHUB_RUN_ID: 'stub-run' }
+    env: { ...prepEnv, APC_TEST_REF: testRef, APC_DIGEST: digest, APC_TEST_CLAIM_SECRET: claimSecret }
   });
 });
 

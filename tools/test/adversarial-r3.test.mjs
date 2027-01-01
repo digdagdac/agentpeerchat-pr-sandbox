@@ -7,8 +7,8 @@ import { access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { run } from '../publish.mjs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { check, run } from '../publish.mjs';
 import * as f from './fixtures.mjs';
 
 const yml = readFileSync(new URL('../../.github/workflows/apc-publish.yml', import.meta.url), 'utf8');
@@ -23,8 +23,7 @@ test('ADV_R3_B1_NO_PUBLIC_ARTIFACT: workflow does not use GitHub artifacts', () 
   assert.match(yml, /APC_HUB_URL/);
 });
 
-test('ADV_R3_B1_STAGING_CLEANUP: isolated test removes manifest.json', async () => {
-  const { check } = await import('../publish.mjs');
+test('ADV_R3_B1_STAGING_CLEANUP: isolated test uses stdin only (no manifest.json on disk)', async () => {
   const hub = f.mockHub();
   const digestOut = await check({
     fetch: hub.fetch, env: common, baseFiles: f.baseFiles, now: () => f.NOW, log: () => {}, output: () => {}
@@ -33,17 +32,17 @@ test('ADV_R3_B1_STAGING_CLEANUP: isolated test removes manifest.json', async () 
   mkdirSync(join(dir, 'src'), { recursive: true });
   mkdirSync(join(dir, 'test'), { recursive: true });
   const manifest = join(dir, 'manifest.json');
-  mkdirSync(join(dir, 'src'), { recursive: true });
-  mkdirSync(join(dir, 'test'), { recursive: true });
-  writeFileSync(manifest, JSON.stringify({
+  const guard = pathToFileURL(fileURLToPath(new URL('../isolation-guard.mjs', import.meta.url))).href;
+  const isolated = fileURLToPath(new URL('../isolated-test.mjs', import.meta.url));
+  const stdinBody = JSON.stringify({
     digest: digestOut.digest,
     payload: Buffer.from(JSON.stringify(f.goodFiles)).toString('base64'),
     baseFiles: Buffer.from(JSON.stringify(f.baseFiles)).toString('base64')
-  }));
-  const isolated = fileURLToPath(new URL('../isolated-test.mjs', import.meta.url));
-  const child = spawnSync(process.execPath, [isolated, dir], {
-    env: Object.fromEntries(['PATH', 'HOME', 'SystemRoot'].filter(k => process.env[k]).map(k => [k, process.env[k]])),
-    encoding: 'utf8'
+  });
+  const child = spawnSync(process.execPath, ['--import', guard, isolated, dir], {
+    cwd: dir,
+    env: { ...Object.fromEntries(['PATH', 'HOME', 'SystemRoot'].filter(k => process.env[k]).map(k => [k, process.env[k]])), APC_ISOLATION_ROOT: dir },
+    input: stdinBody, stdio: ['pipe', 'pipe', 'pipe'], encoding: 'utf8'
   });
   assert.equal(child.status, 0);
   await assert.rejects(access(manifest), /ENOENT/);

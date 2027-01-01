@@ -226,8 +226,8 @@ test('publisher D1 ledger matches tools/ledger.mjs against real hub routes', opt
     { code: 'hub_denied' }
   );
   const hubRun = 'stub-run';
-  await redeemTestGrantOidc(hubFetch, HUB, { ref: refOidc, digest, env, oidcJwt: 'stub-oidc-hub-integration' });
-  assert.equal(await claimTestGrantRun(hubFetch, HUB, { ref: refOidc, digest, env: { ...env, GITHUB_RUN_ID: hubRun }, runId: hubRun }), payload);
+  const claimSecret = await redeemTestGrantOidc(hubFetch, HUB, { ref: refOidc, digest, env, oidcJwt: 'stub-oidc-hub-integration' });
+  assert.equal(await claimTestGrantRun(hubFetch, HUB, { ref: refOidc, digest, env, claimSecret }), payload);
   await assert.rejects(
     () => redeemTestGrantOidc(hubFetch, HUB, { ref: refOidc, digest, env, oidcJwt: 'stub-oidc-hub-integration-2' }),
     err => err.code === 'payload_invalid' || err.code === 'hub_denied'

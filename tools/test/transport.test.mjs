@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { claimTestGrantRun, redeemTestGrant, redeemTestGrantOidc } from '../ledger.mjs';
 import { check, run, testPrep, testRun } from '../publish.mjs';
 import * as f from './fixtures.mjs';
@@ -25,14 +25,15 @@ const RUN_ID = 'stub-run';
 async function flow(hub) {
   hubCtx.fetch = hub.fetch;
   const out = await check({ ...hubCtx, env: { ...hubCtx.env, APC_TOKEN: f.HUB_TOKEN, APC_CONFIG: JSON.stringify(f.config) } });
+  let claimSecret;
   await testPrep({
     ...hubCtx,
     env: { ...hubCtx.env, APC_TEST_REF: out.testRef, APC_DIGEST: out.digest, APC_OIDC_JWT: 'stub-oidc-jwt-test', GITHUB_RUN_ID: RUN_ID },
-    output: () => {}
+    output: o => { claimSecret = o.test_claim_secret; }
   });
   await testRun({
     ...hubCtx, dir: process.cwd(),
-    env: { ...hubCtx.env, APC_TEST_REF: out.testRef, APC_DIGEST: out.digest, GITHUB_RUN_ID: RUN_ID },
+    env: { ...hubCtx.env, APC_TEST_REF: out.testRef, APC_DIGEST: out.digest, APC_TEST_CLAIM_SECRET: claimSecret },
     baseFiles: f.baseFiles
   });
   return out;
@@ -79,24 +80,30 @@ test('test-prep refuses room token in env', async () => {
 test('isolated child cannot see hub or OIDC env', async t => {
   const hub = f.mockHub();
   const out = await check({ fetch: hub.fetch, env: common, baseFiles: f.baseFiles, now: () => f.NOW, log: () => {}, output: () => {} });
+  let claimSecret;
   await testPrep({
     ...hubCtx, fetch: hub.fetch,
     env: { ...hubCtx.env, APC_TEST_REF: out.testRef, APC_DIGEST: out.digest, APC_OIDC_JWT: 'stub-oidc', GITHUB_RUN_ID: RUN_ID },
-    output: () => {}
+    output: o => { claimSecret = o.test_claim_secret; }
   });
   const dir = await mkdtemp(join(tmpdir(), 'apc-transport-'));
   await mkdir(join(dir, 'src'), { recursive: true });
   await mkdir(join(dir, 'test'), { recursive: true });
-  const payload = await claimTestGrantRun(hub.fetch, f.config.url, {
-    ref: out.testRef, digest: out.digest, env: { ...hubCtx.env, GITHUB_RUN_ID: RUN_ID }, runId: RUN_ID
-  });
-  await writeFile(join(dir, 'manifest.json'), JSON.stringify({
-    digest: out.digest, payload,
-    baseFiles: Buffer.from(JSON.stringify(f.baseFiles)).toString('base64')
-  }));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const isolated = fileURLToPath(new URL('../isolated-test.mjs', import.meta.url));
-  const probe = spawnSync(process.execPath, [isolated, dir], { env: { PATH: process.env.PATH, APC_TOKEN: 'leak' }, encoding: 'utf8' });
+  const guard = pathToFileURL(fileURLToPath(new URL('../isolation-guard.mjs', import.meta.url))).href;
+  const stdinBody = JSON.stringify({
+    digest: out.digest,
+    payload: await claimTestGrantRun(hub.fetch, f.config.url, {
+      ref: out.testRef, digest: out.digest, env: hubCtx.env, claimSecret
+    }),
+    baseFiles: Buffer.from(JSON.stringify(f.baseFiles)).toString('base64')
+  });
+  const probe = spawnSync(process.execPath, [isolated, dir], {
+    cwd: dir,
+    env: { PATH: process.env.PATH, APC_TOKEN: 'leak', APC_ISOLATION_ROOT: dir },
+    input: stdinBody, stdio: ['pipe', 'pipe', 'pipe'], encoding: 'utf8'
+  });
   assert.equal(probe.status, 3);
 });
 
