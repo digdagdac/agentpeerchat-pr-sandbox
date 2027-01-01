@@ -1,0 +1,66 @@
+# Synthetic operational soak (OIDC + Docker). Dispatch only; not part of night publish.
+name: APC synthetic OIDC Docker soak
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: apc-synthetic-soak
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    environment:
+      name: apc-publisher
+      deployment: false
+    outputs:
+      digest: ${{ steps.mint.outputs.digest }}
+      test_ref: ${{ steps.mint.outputs.test_ref }}
+    steps:
+      - name: Checkout tools
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools
+            src
+            test
+          sparse-checkout-cone-mode: false
+      - name: Mint synthetic hub test grant
+        id: mint
+        env:
+          APC_TOKEN: ${{ secrets.APC_PUBLISHER_TOKEN }}
+          APC_CONFIG: ${{ secrets.APC_PUBLISHER_CONFIG }}
+          APC_HUB_URL: ${{ vars.APC_HUB_URL }}
+        run: node tools/soak/mint-synthetic-grant.mjs
+
+  soak:
+    needs: prepare
+    if: needs.prepare.outputs.test_ref != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    steps:
+      - name: Checkout tools
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools
+            src
+            test
+          sparse-checkout-cone-mode: false
+      - name: Docker engine probe
+        run: docker version
+      - name: Synthetic OIDC and Docker soak
+        env:
+          APC_HUB_URL: ${{ vars.APC_HUB_URL }}
+          APC_TEST_REF: ${{ needs.prepare.outputs.test_ref }}
+          APC_DIGEST: ${{ needs.prepare.outputs.digest }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          APC_OIDC_AUDIENCE: apc-publisher-test
+        run: node tools/soak/run.mjs
