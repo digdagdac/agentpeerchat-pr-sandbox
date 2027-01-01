@@ -85,11 +85,11 @@ function spawnDockerNone({ dir, payload, timeout }) {
     '--security-opt', 'no-new-privileges:true',
     '--cap-drop', 'ALL',
     '-v', `${dir}:/work:rw`,
-    '-v', `${ISOLATED}:/opt/apc/isolated-test.mjs:ro`,
+    '-v', `${TOOL_DIR}:/opt/apc/tools:ro`,
     '-w', '/work',
     '-i',
     image,
-    'node', '/opt/apc/isolated-test.mjs', '/work'
+    'node', '/opt/apc/tools/isolated-test.mjs', '/work'
   ], {
     env: minimalEnv(),
     input: payload,

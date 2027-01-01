@@ -95,6 +95,9 @@ const hostBlocked = await dockerHostReadFails(env);
 say(`apc-soak: docker_host_read_blocked=${hostBlocked ? 'pass' : 'fail'}`);
 if (!hostBlocked) failed++;
 
+const ref = env.APC_TEST_REF;
+const digest = env.APC_DIGEST ?? soakDigest;
+
 let jwt;
 try {
   jwt = await githubOidcJwt(env);
@@ -109,15 +112,19 @@ try {
 }
 
 try {
-  await githubOidcJwt({ ...env, APC_OIDC_AUDIENCE: 'apc-wrong-audience-soak' });
-  say('apc-soak: oidc_wrong_aud=unexpected_ok');
-  failed++;
+  const badJwt = await githubOidcJwt({ ...env, APC_OIDC_AUDIENCE: 'apc-wrong-audience-soak' });
+  const badAud = jwtClaimSummary(badJwt).aud;
+  const wrongOk = badAud === 'apc-wrong-audience-soak' || (Array.isArray(badAud) && badAud.includes('apc-wrong-audience-soak'));
+  say(`apc-soak: oidc_wrong_aud_issue=${wrongOk ? 'github_issued' : 'unexpected'}`);
+  if (hubUrl && ref && digest && wrongOk) {
+    const status = await hubRedeemStatus(hubUrl, { ref, digest, oidcJwt: badJwt });
+    say(`apc-soak: hub_redeem_wrong_aud_http=${status}`);
+    if (status === 200) failed++;
+  }
 } catch {
   say('apc-soak: oidc_wrong_aud=reject_local');
 }
 
-const ref = env.APC_TEST_REF;
-const digest = env.APC_DIGEST ?? soakDigest;
 if (hubUrl?.startsWith('https://') && jwt && ref && digest) {
   const status = await hubRedeemStatus(hubUrl, { ref, digest, oidcJwt: jwt });
   say(`apc-soak: hub_redeem_http=${status}`);
