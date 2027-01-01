@@ -10,7 +10,10 @@ for await (const chunk of process.stdin) chunks.push(chunk);
 const manifest = JSON.parse(Buffer.concat(chunks).toString('utf8'));
 if (!manifest?.digest || !manifest?.payload) process.exit(2);
 for (const key of ['APC_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL']) {
-  if (process.env[key]) process.exit(3);
+  if (process.env[key]) {
+    if (process.env.APC_SOAK_DIAG === '1') console.error('isolated_fail:env_token');
+    process.exit(3);
+  }
 }
 for (const [path, content] of Object.entries(JSON.parse(Buffer.from(manifest.baseFiles, 'base64')))) {
   writeFileSync(join(dir, path), content);

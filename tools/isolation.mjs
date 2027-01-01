@@ -77,10 +77,11 @@ function spawnDockerNone({ dir, payload, timeout, env = process.env }) {
   const image = DEFAULT_DOCKER_IMAGE;
   const extraEnv = ['-e', 'HOME=/tmp', '-e', 'NODE_OPTIONS=--no-warnings'];
   if (env.APC_SOAK_DIAG === '1') extraEnv.push('-e', 'APC_SOAK_DIAG=1');
+  const readonly = env.APC_SOAK_DOCKER_RW === '1' ? [] : ['--read-only'];
   return spawnSync('docker', [
     'run', '--rm',
     '--network', 'none',
-    '--read-only',
+    ...readonly,
     '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
     '--user', 'node',
     '--security-opt', 'no-new-privileges:true',
