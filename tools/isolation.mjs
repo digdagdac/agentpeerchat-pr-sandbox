@@ -1,5 +1,6 @@
 // Contract §2.3: operational test isolation via Docker (--network none); local dev may use Node permission model.
 import { spawnSync } from 'node:child_process';
+import { userInfo } from 'node:os';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -28,6 +29,13 @@ function supportsPermission() {
 
 function minimalEnv() {
   return Object.fromEntries(['PATH'].filter(name => process.env[name]).map(name => [name, process.env[name]]));
+}
+
+function dockerRunUser(env) {
+  if (process.platform === 'win32') return 'node';
+  const uid = env.APC_DOCKER_UID ?? userInfo().uid;
+  const gid = env.APC_DOCKER_GID ?? userInfo().gid;
+  return `${uid}:${gid}`;
 }
 
 function operationalDockerRequired(env) {
@@ -77,13 +85,14 @@ function spawnDockerNone({ dir, payload, timeout, env = process.env }) {
   const image = DEFAULT_DOCKER_IMAGE;
   const extraEnv = ['-e', 'HOME=/tmp', '-e', 'NODE_OPTIONS=--no-warnings'];
   if (env.APC_SOAK_DIAG === '1') extraEnv.push('-e', 'APC_SOAK_DIAG=1');
+  if (env.APC_SOAK_DOCKER_RW === '1') extraEnv.push('-e', 'APC_SOAK_DOCKER_RW=1');
   const readonly = env.APC_SOAK_DOCKER_RW === '1' ? [] : ['--read-only'];
   return spawnSync('docker', [
     'run', '--rm',
     '--network', 'none',
     ...readonly,
     '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
-    '--user', 'node',
+    '--user', dockerRunUser(env),
     '--security-opt', 'no-new-privileges:true',
     '--cap-drop', 'ALL',
     '-v', `${dir}:/work:rw`,
