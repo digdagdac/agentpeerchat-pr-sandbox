@@ -56,4 +56,5 @@ jobs:
           APC_DIGEST: ${{ inputs.digest || steps.mint.outputs.digest }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           APC_OIDC_AUDIENCE: apc-publisher-test
+          APC_SOAK_DIAG: '1'
         run: node tools/soak/run.mjs

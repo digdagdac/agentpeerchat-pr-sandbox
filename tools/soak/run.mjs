@@ -50,11 +50,13 @@ async function dockerGoodPass(env) {
       payload: soakPayload,
       baseFiles: Buffer.from(JSON.stringify(baseFiles)).toString('base64')
     });
-    const child = spawnIsolatedTest({ dir, payload: stdinBody, env: { ...env, APC_TEST_ISOLATION_MODE: 'docker' }, timeout: 90_000 });
+    const child = spawnIsolatedTest({ dir, payload: stdinBody, env: { ...env, APC_TEST_ISOLATION_MODE: 'docker', APC_SOAK_DIAG: env.APC_SOAK_DIAG }, timeout: 90_000 });
     if (child.status !== 0 || child.error) {
       const outLines = (child.stdout || '').trim().split(/\r?\n/).filter((line) => line.length);
       const errLines = (child.stderr || '').trim().split(/\r?\n/).filter((line) => line.length);
       say(`apc-soak: docker_good_exit=${child.status ?? 'null'}`);
+      const diag = errLines.find((line) => line.startsWith('isolated_fail:'));
+      say(`apc-soak: docker_good_reason=${diag ?? errLines.find((line) => /tests_failed|isolation_|payload_/.test(line)) ?? 'unknown'}`);
       say(`apc-soak: docker_good_stderr_tail=${(errLines.at(-1) ?? 'none').slice(0, 120)}`);
       say(`apc-soak: docker_good_stdout_tail=${(outLines.at(-1) ?? 'none').slice(0, 120)}`);
     }
@@ -72,7 +74,7 @@ async function dockerHostReadFails(env) {
     mkdirSync(join(dir, 'src'), { recursive: true });
     mkdirSync(join(dir, 'test'), { recursive: true });
     const stdinBody = JSON.stringify({ digest: soakDigest, payload: evilPayload, baseFiles: Buffer.from(JSON.stringify(baseFiles)).toString('base64') });
-    const child = spawnIsolatedTest({ dir, payload: stdinBody, env: { ...env, APC_TEST_ISOLATION_MODE: 'docker' }, timeout: 90_000 });
+    const child = spawnIsolatedTest({ dir, payload: stdinBody, env: { ...env, APC_TEST_ISOLATION_MODE: 'docker', APC_SOAK_DIAG: env.APC_SOAK_DIAG }, timeout: 90_000 });
     return child.status !== 0;
   } finally {
     rmSync(dir, { recursive: true, force: true });

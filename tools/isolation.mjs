@@ -73,8 +73,10 @@ function spawnPermission({ dir, payload, timeout }) {
   });
 }
 
-function spawnDockerNone({ dir, payload, timeout }) {
+function spawnDockerNone({ dir, payload, timeout, env = process.env }) {
   const image = DEFAULT_DOCKER_IMAGE;
+  const extraEnv = ['-e', 'HOME=/tmp', '-e', 'NODE_OPTIONS=--no-warnings'];
+  if (env.APC_SOAK_DIAG === '1') extraEnv.push('-e', 'APC_SOAK_DIAG=1');
   return spawnSync('docker', [
     'run', '--rm',
     '--network', 'none',
@@ -85,8 +87,7 @@ function spawnDockerNone({ dir, payload, timeout }) {
     '--cap-drop', 'ALL',
     '-v', `${dir}:/work:rw`,
     '-v', `${TOOL_DIR}:/opt/apc/tools:ro`,
-    '-e', 'HOME=/tmp',
-    '-e', 'NODE_OPTIONS=--no-warnings',
+    ...extraEnv,
     '-w', '/work',
     '-i',
     image,
@@ -121,13 +122,13 @@ export function spawnIsolatedTest({ dir, payload, env = process.env, timeout = 6
   }
   if (chosen === 'docker' || (chosen === 'auto' && operationalDockerRequired(env))) {
     if (!dockerOk()) return { status: 127, stdout: '', stderr: 'isolation_unavailable', error: new Error('isolation_unavailable') };
-    return spawnDockerNone({ dir, payload, timeout });
+    return spawnDockerNone({ dir, payload, timeout, env });
   }
   if (chosen === 'permission') {
     if (!supportsPermission()) return { status: 127, stdout: '', stderr: 'permission_unavailable', error: new Error('permission_unavailable') };
     return spawnPermission({ dir, payload, timeout });
   }
-  if (chosen === 'auto' && dockerOk()) return spawnDockerNone({ dir, payload, timeout });
+  if (chosen === 'auto' && dockerOk()) return spawnDockerNone({ dir, payload, timeout, env });
   if (supportsPermission()) return spawnPermission({ dir, payload, timeout });
   return { status: 127, stdout: '', stderr: 'isolation_unavailable', error: new Error('isolation_unavailable') };
 }

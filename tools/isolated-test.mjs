@@ -15,5 +15,10 @@ for (const key of ['APC_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN', 'ACTIONS_ID_TOKEN_RE
 for (const [path, content] of Object.entries(JSON.parse(Buffer.from(manifest.baseFiles, 'base64')))) {
   writeFileSync(join(dir, path), content);
 }
-runTests({ dir, payload: manifest.payload });
-process.exit(0);
+try {
+  runTests({ dir, payload: manifest.payload });
+  process.exit(0);
+} catch (error) {
+  if (process.env.APC_SOAK_DIAG === '1') console.error(`isolated_fail:${error?.code ?? 'unknown'}`);
+  process.exit(1);
+}
