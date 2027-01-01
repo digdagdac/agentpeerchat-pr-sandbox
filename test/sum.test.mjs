@@ -9,3 +9,11 @@ test('adds two positive integers', () => {
 test('adding a negative integer can cross zero', () => {
   assert.equal(sum(2, -5), -3);
 });
+
+test('throws TypeError for a decimal input', () => {
+  assert.throws(() => sum(1.5, 2), TypeError);
+});
+
+test('throws TypeError for a string input', () => {
+  assert.throws(() => sum('1', 2), TypeError);
+});
