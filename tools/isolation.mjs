@@ -83,7 +83,7 @@ function spawnDockerNone({ dir, payload, timeout }) {
     '--network', 'none',
     '--read-only',
     '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
-    '--tmpfs', '/work:rw,noexec,nosuid,size=128m',
+    '--tmpfs', '/work:rw,noexec,nosuid,size=128m,uid=1000,gid=1000,mode=0777',
     '--user', 'node',
     '--security-opt', 'no-new-privileges:true',
     '--cap-drop', 'ALL',
