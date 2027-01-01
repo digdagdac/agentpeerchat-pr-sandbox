@@ -17,6 +17,13 @@ function isManualTransport(env) {
   return !ledgerActive(env);
 }
 
+/** The hub opens one night at a time. A run after that night has nothing to do, and that is not a failure. */
+async function stopIfExpired(reply) {
+  if (reply.status !== 404) return;
+  const data = await reply.json().catch(() => null);
+  if (data?.error?.code === 'schedule_expired') throw Object.assign(new Error('schedule_idle'), { code: 'schedule_idle' });
+}
+
 /** Load night state from hub ledger. Missing policy or bad body → null (fail-closed). */
 export async function loadLedgerState(fetch, config, env, { authHeader }) {
   const repositoryId = repoId(env);
@@ -24,6 +31,7 @@ export async function loadLedgerState(fetch, config, env, { authHeader }) {
   const reply = await fetch(`${config.url}/api/v1/publisher/night/state?repository_id=${repositoryId}`, {
     method: 'GET', redirect: 'error', headers: { Authorization: authHeader }
   });
+  await stopIfExpired(reply);
   if (reply.status === 404) return ledgerActive(env) ? null : emptyState();
   if (!reply.ok) throw Object.assign(new Error('hub_unavailable'), { code: 'hub_unavailable' });
   try {
@@ -37,10 +45,6 @@ export async function loadLedgerState(fetch, config, env, { authHeader }) {
   }
 }
 
-export function hubLedgerOpen(state) {
-  return state?.night != null && state?._hubLedger === true;
-}
-
 export async function saveLedgerState(fetch, config, env, state, { authHeader }) {
   if (!ledgerActive(env) && !state?._hubLedger) return;
   const repositoryId = repoId(env);
@@ -51,6 +55,7 @@ export async function saveLedgerState(fetch, config, env, state, { authHeader })
     method: 'PUT', redirect: 'error', headers,
     body: JSON.stringify(state, (k, v) => (k.startsWith('_') ? undefined : v))
   });
+  await stopIfExpired(reply);
   if (reply.status === 404 || reply.status === 409) throw Object.assign(new Error('state_unavailable'), { code: 'state_unavailable' });
   if (!reply.ok) throw Object.assign(new Error('hub_unavailable'), { code: 'hub_unavailable' });
   if (Number.isInteger(state._stateVersion)) state._stateVersion += 1;
@@ -74,6 +79,7 @@ async function permitCall(fetch, config, env, path, body, { authHeader }) {
     headers: { Authorization: authHeader, 'content-type': 'application/json' },
     body: JSON.stringify({ repository_id: repositoryId, ...body })
   });
+  await stopIfExpired(reply);
   if (reply.status === 409) throw Object.assign(new Error('state_unavailable'), { code: 'state_unavailable' });
   if (!reply.ok) throw Object.assign(new Error('hub_unavailable'), { code: 'hub_unavailable' });
   return reply.json();

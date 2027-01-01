@@ -104,6 +104,9 @@ const inbox = (name, from) => count('SELECT count(*) AS n FROM deliveries d JOIN
 
 test('an approved room task becomes one draft and one reply that only the owner receives', options, async () => {
   const thread = await room(), { message, task } = await approved(thread, answer()), github = mockGithub();
+  // A publication needs a permit, and a permit needs a policy.
+  await post('/publisher/policy/initialize', { github_repository_id: String(REPO_ID), github_repository: REPO, thread_id: thread, publisher_principal_id: ids.publisher,
+    author_principal_id: ids.worker, reviewer_principal_id: ids.lead, seq_floor: 1 });
   const wakes = await count('SELECT count(*) AS n FROM executor_events'), sent = hints.length;
   const { digest } = await check(contextFor(thread, github));
   for (let i = 0; i < 2; i++) assert.equal(await publish(contextFor(thread, github, { APC_DIGEST: digest })), 'published');
@@ -115,6 +118,9 @@ test('an approved room task becomes one draft and one reply that only the owner 
   assert.deepEqual([await inbox('owner', ids.publisher), await inbox('lead', ids.publisher), await inbox('worker', ids.publisher)], [1, 0, 0]);
   await new Promise(r => setTimeout(r, 500));
   assert.deepEqual([await count('SELECT count(*) AS n FROM executor_events'), hints.length], [wakes, sent], 'no agent is woken');
+  const permits = (await db.prepare('SELECT status FROM publisher_attempt').all()).results;
+  assert.deepEqual(permits, [{ status: 'confirmed' }], 'the repeated run used the same permit');
+  for (const table of ['publisher_attempt', 'publisher_night', 'publisher_policy']) await db.prepare(`DELETE FROM ${table}`).run();
 });
 
 test('a hostile submission leaves one coded reply and no GitHub request', options, async () => {

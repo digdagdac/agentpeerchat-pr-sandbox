@@ -251,9 +251,24 @@ test('a reply limited or conflicting in the room is reported by code', async () 
   const cases = [[429, 'reply_limited'], [409, 'reply_conflict'], [400, 'hub_unavailable']];
   for (const [status, code] of cases) {
     const hub = f.mockHub(), gh = f.mockGithub(), digest = await digestOf(hub);
-    hub.override = m => m === 'POST' ? new Response('{}', { status }) : null;
+    hub.override = (m, p) => m === 'POST' && p === '/api/v1/messages' ? new Response('{}', { status }) : null;
     await stops(publish(publishCtx(hub, gh, digest)), code);
     assert.equal(gh.pulls.length, 1);
+  }
+});
+
+test('a manual publish takes a permit before GitHub and confirms it before the reply, and writes nothing without one', async () => {
+  const hub = f.mockHub(), gh = f.mockGithub(), digest = await digestOf(hub), ctx = publishCtx(hub, gh, digest), order = [];
+  ctx.fetch = (url, init) => { if (init.method !== 'GET' && init.method) order.push(new URL(url).pathname.split('/').at(-1)); return both(hub, gh)(url, init); };
+  assert.equal(await publish(ctx), 'published');
+  assert.deepEqual(order, ['reserve', 'trees', 'commits', 'refs', 'pulls', 'confirm', 'messages']);
+  const sent = hub.log.find(r => r.path.endsWith('/permit/reserve')).body;
+  assert.deepEqual(sent, { repository_id: String(f.REPO_ID), task_id: 'tsk_one', submission_id: 'sub_one', digest, base_sha: f.BASE, manual: true });
+  for (const [status, code] of [[404, 'hub_unavailable'], [409, 'state_unavailable'], [503, 'hub_unavailable']]) {
+    const refusing = f.mockHub(), github = f.mockGithub();
+    refusing.override = (m, p) => p.endsWith('/permit/reserve') ? new Response('{}', { status }) : null;
+    await stops(publish(publishCtx(refusing, github, digest)), code);
+    assert.deepEqual([github.log.length, refusing.posts.size], [0, 0]);
   }
 });
 
