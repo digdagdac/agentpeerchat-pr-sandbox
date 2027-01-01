@@ -97,6 +97,7 @@ jobs:
           APC_TEST_REF: ${{ needs.check.outputs.test_ref }}
           APC_DIGEST: ${{ needs.check.outputs.digest }}
           APC_TEST_CLAIM_SECRET: ${{ needs.test-prep.outputs.test_claim_secret }}
+          APC_TEST_ISOLATION_MODE: docker
         run: node tools/publish.mjs test-run
 
   publish:

@@ -101,7 +101,12 @@ export function spawnIsolatedTest({ dir, payload, env = process.env, timeout = 6
     if (!supportsPermission()) return { status: 127, stdout: '', stderr: 'permission_unavailable', error: new Error('permission_unavailable') };
     return spawnPermission({ dir, payload, timeout });
   }
-  // auto: docker on Linux CI when present, else Node permission model, else fail-closed
+  // auto: GitHub Actions Linux (operational test-run) — docker only, no weaker fallback
+  if (chosen === 'auto' && process.env.GITHUB_ACTIONS === 'true' && process.platform === 'linux') {
+    if (!dockerOk()) return { status: 127, stdout: '', stderr: 'isolation_unavailable', error: new Error('isolation_unavailable') };
+    return spawnDockerNone({ dir, payload, timeout });
+  }
+  // auto (local/dev): prefer docker when present, else Node permission model, else fail-closed
   if (chosen === 'auto' && dockerOk()) return spawnDockerNone({ dir, payload, timeout });
   if (supportsPermission()) return spawnPermission({ dir, payload, timeout });
   return { status: 127, stdout: '', stderr: 'isolation_unavailable', error: new Error('isolation_unavailable') };

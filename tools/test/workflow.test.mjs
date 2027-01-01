@@ -58,6 +58,7 @@ test('test-run job has no id-token and no room secrets', () => {
   assert.match(job['test-run'], /APC_HUB_URL/);
   assert.match(job['test-run'], /APC_TEST_CLAIM_SECRET/);
   assert.doesNotMatch(job['test-run'], /GITHUB_RUN_ID/);
+  assert.match(job['test-run'], /APC_TEST_ISOLATION_MODE: docker/);
   assert.match(job['test-run'], /node tools\/publish\.mjs test-run/);
 });
 
