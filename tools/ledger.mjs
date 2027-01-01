@@ -111,7 +111,7 @@ export async function mintTestGrant(fetch, config, { digest, payload, env, authH
   throw Object.assign(new Error('hub_unavailable'), { code: 'hub_unavailable' });
 }
 
-/** OIDC-only redeem (test-prep). Publisher room token must not work here in hub. */
+/** OIDC-only redeem: single consume, returns submission payload (contract §2.1–2.2). */
 export async function redeemTestGrantOidc(fetch, hubUrl, { ref, digest, env, oidcJwt }) {
   const repositoryId = repoId(env);
   const reply = await fetch(`${hubUrl}/api/v1/publisher/test-grants/${encodeURIComponent(ref)}/redeem`, {
@@ -123,25 +123,9 @@ export async function redeemTestGrantOidc(fetch, hubUrl, { ref, digest, env, oid
   if (reply.status === 409 || reply.status === 410 || reply.status === 404) throw Object.assign(new Error('payload_invalid'), { code: 'payload_invalid' });
   if (!reply.ok) throw Object.assign(new Error('hub_unavailable'), { code: 'hub_unavailable' });
   const data = await reply.json();
-  if (data.digest !== digest || data.verified !== true || typeof data.claim_secret !== 'string' || !data.claim_secret.length) {
+  if (data.digest !== digest || typeof data.payload !== 'string' || !data.payload.length) {
     throw Object.assign(new Error('payload_invalid'), { code: 'payload_invalid' });
   }
-  return data.claim_secret;
-}
-
-export async function claimTestGrantRun(fetch, hubUrl, { ref, digest, env, claimSecret }) {
-  const repositoryId = repoId(env);
-  const reply = await fetch(`${hubUrl}/api/v1/publisher/test-grants/${encodeURIComponent(ref)}/claim-run`, {
-    method: 'POST', redirect: 'error',
-    headers: { Authorization: `Bearer ${claimSecret}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ repository_id: repositoryId, digest })
-  });
-  if (reply.status === 401) throw Object.assign(new Error('hub_denied'), { code: 'hub_denied' });
-  if (reply.status === 403) throw Object.assign(new Error('hub_denied'), { code: 'hub_denied' });
-  if (reply.status === 409 || reply.status === 410 || reply.status === 404) throw Object.assign(new Error('payload_invalid'), { code: 'payload_invalid' });
-  if (!reply.ok) throw Object.assign(new Error('hub_unavailable'), { code: 'hub_unavailable' });
-  const data = await reply.json();
-  if (data.digest !== digest || typeof data.payload !== 'string') throw Object.assign(new Error('payload_invalid'), { code: 'payload_invalid' });
   return data.payload;
 }
 

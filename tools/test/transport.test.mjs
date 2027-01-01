@@ -1,13 +1,13 @@
 // OIDC test grant transport and OS isolation (contract §2).
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { claimTestGrantRun, redeemTestGrant, redeemTestGrantOidc } from '../ledger.mjs';
-import { check, run, testPrep, testRun } from '../publish.mjs';
+import { fileURLToPath } from 'node:url';
+import { redeemTestGrant, redeemTestGrantOidc } from '../ledger.mjs';
+import { check, run, testIsolated } from '../publish.mjs';
 import * as f from './fixtures.mjs';
 
 const common = {
@@ -21,19 +21,21 @@ const prepOnly = {
 const hubCtx = { fetch: null, env: prepOnly, baseFiles: f.baseFiles, now: () => f.NOW, log: () => {}, output: () => {} };
 
 const RUN_ID = 'stub-run';
+const testEnv = (out) => ({
+  ...hubCtx.env,
+  APC_TEST_REF: out.testRef,
+  APC_DIGEST: out.digest,
+  APC_OIDC_JWT: 'stub-oidc-jwt-test',
+  GITHUB_RUN_ID: RUN_ID,
+  APC_TEST_ISOLATION_MODE: 'permission'
+});
 
 async function flow(hub) {
   hubCtx.fetch = hub.fetch;
   const out = await check({ ...hubCtx, env: { ...hubCtx.env, APC_TOKEN: f.HUB_TOKEN, APC_CONFIG: JSON.stringify(f.config) } });
-  let claimSecret;
-  await testPrep({
-    ...hubCtx,
-    env: { ...hubCtx.env, APC_TEST_REF: out.testRef, APC_DIGEST: out.digest, APC_OIDC_JWT: 'stub-oidc-jwt-test', GITHUB_RUN_ID: RUN_ID },
-    output: o => { claimSecret = o.test_claim_secret; }
-  });
-  await testRun({
+  await testIsolated({
     ...hubCtx, dir: process.cwd(),
-    env: { ...hubCtx.env, APC_TEST_REF: out.testRef, APC_DIGEST: out.digest, APC_TEST_CLAIM_SECRET: claimSecret },
+    env: testEnv(out),
     baseFiles: f.baseFiles
   });
   return out;
@@ -48,11 +50,11 @@ test('OIDC redeem rejects publisher room token on redeem path', async () => {
   );
 });
 
-test('OIDC grant is single-use (reuse refused)', async () => {
+test('OIDC grant is single-use (reuse refused, no re-issue on response loss)', async () => {
   const hub = f.mockHub();
   const out = await flow(hub);
   await assert.rejects(
-    () => redeemTestGrantOidc(hub.fetch, f.config.url, { ref: out.testRef, digest: out.digest, env: hubCtx.env, oidcJwt: 'stub-oidc-2', runId: RUN_ID }),
+    () => redeemTestGrantOidc(hub.fetch, f.config.url, { ref: out.testRef, digest: out.digest, env: hubCtx.env, oidcJwt: 'stub-oidc-2' }),
     err => err.code === 'payload_invalid'
   );
 });
@@ -61,42 +63,40 @@ test('wrong digest on OIDC redeem is refused', async () => {
   const hub = f.mockHub();
   const out = await check({ fetch: hub.fetch, env: common, baseFiles: f.baseFiles, now: () => f.NOW, log: () => {}, output: () => {} });
   await assert.rejects(
-    () => redeemTestGrantOidc(hub.fetch, f.config.url, { ref: out.testRef, digest: '0'.repeat(64), env: hubCtx.env, oidcJwt: 'stub-oidc', runId: RUN_ID }),
+    () => redeemTestGrantOidc(hub.fetch, f.config.url, { ref: out.testRef, digest: '0'.repeat(64), env: hubCtx.env, oidcJwt: 'stub-oidc' }),
     err => err.code === 'payload_invalid'
   );
 });
 
-test('test-prep refuses room token in env', async () => {
+test('test job refuses room token in env', async () => {
   const hub = f.mockHub();
   const out = await check({ fetch: hub.fetch, env: common, baseFiles: f.baseFiles, now: () => f.NOW, log: () => {}, output: () => {} });
-  const status = await run('test-prep', {
+  const status = await run('test', {
     fetch: hub.fetch, dir: process.cwd(), baseFiles: f.baseFiles, now: () => f.NOW,
-    env: { ...hubCtx.env, APC_TOKEN: f.HUB_TOKEN, APC_TEST_REF: out.testRef, APC_DIGEST: out.digest, APC_OIDC_JWT: 'stub' },
+    env: { ...testEnv(out), APC_TOKEN: f.HUB_TOKEN },
     log: () => {}, output: () => {}
   });
   assert.equal(status, 1);
 });
 
+test('retired test-prep and test-run modes are rejected', async () => {
+  assert.equal(await run('test-prep', { fetch: () => {}, dir: process.cwd(), env: {}, baseFiles: f.baseFiles, now: () => f.NOW, log: () => {}, output: () => {} }), 1);
+  assert.equal(await run('test-run', { fetch: () => {}, dir: process.cwd(), env: {}, baseFiles: f.baseFiles, now: () => f.NOW, log: () => {}, output: () => {} }), 1);
+});
+
 test('isolated child cannot see hub or OIDC env', async t => {
   const hub = f.mockHub();
   const out = await check({ fetch: hub.fetch, env: common, baseFiles: f.baseFiles, now: () => f.NOW, log: () => {}, output: () => {} });
-  let claimSecret;
-  await testPrep({
-    ...hubCtx, fetch: hub.fetch,
-    env: { ...hubCtx.env, APC_TEST_REF: out.testRef, APC_DIGEST: out.digest, APC_OIDC_JWT: 'stub-oidc', GITHUB_RUN_ID: RUN_ID },
-    output: o => { claimSecret = o.test_claim_secret; }
+  const payload = await redeemTestGrantOidc(hub.fetch, f.config.url, {
+    ref: out.testRef, digest: out.digest, env: { ...hubCtx.env, GITHUB_RUN_ID: RUN_ID }, oidcJwt: 'stub-oidc-env-probe'
   });
   const dir = await mkdtemp(join(tmpdir(), 'apc-transport-'));
   await mkdir(join(dir, 'src'), { recursive: true });
   await mkdir(join(dir, 'test'), { recursive: true });
   t.after(() => rm(dir, { recursive: true, force: true }));
   const isolated = fileURLToPath(new URL('../isolated-test.mjs', import.meta.url));
-  const guard = pathToFileURL(fileURLToPath(new URL('../isolation-guard.mjs', import.meta.url))).href;
   const stdinBody = JSON.stringify({
-    digest: out.digest,
-    payload: await claimTestGrantRun(hub.fetch, f.config.url, {
-      ref: out.testRef, digest: out.digest, env: hubCtx.env, claimSecret
-    }),
+    digest: out.digest, payload,
     baseFiles: Buffer.from(JSON.stringify(f.baseFiles)).toString('base64')
   });
   const probe = spawnSync(process.execPath, [isolated, dir], {
@@ -107,7 +107,7 @@ test('isolated child cannot see hub or OIDC env', async t => {
   assert.equal(probe.status, 3);
 });
 
-test('end-to-end check, OIDC prep, isolated run', async () => {
+test('end-to-end check, OIDC test job, isolated run', async () => {
   const hub = f.mockHub();
   await flow(hub);
 });
@@ -117,4 +117,15 @@ test('legacy GET redeem still works for mocks when oidc not used', async () => {
   const out = await check({ fetch: hub.fetch, env: common, baseFiles: f.baseFiles, now: () => f.NOW, log: () => {}, output: () => {} });
   const payload = await redeemTestGrant(hub.fetch, f.config, { ref: out.testRef, digest: out.digest, authHeader: `Bearer ${f.HUB_TOKEN}` });
   assert.ok(payload.length);
+});
+
+test('claim-run path is disabled on mock hub', async () => {
+  const hub = f.mockHub();
+  const out = await check({ fetch: hub.fetch, env: common, baseFiles: f.baseFiles, now: () => f.NOW, log: () => {}, output: () => {} });
+  const res = await hub.fetch(`${f.config.url}/api/v1/publisher/test-grants/${out.testRef}/claim-run`, {
+    method: 'POST', redirect: 'error',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ repository_id: String(f.REPO_ID), digest: out.digest })
+  });
+  assert.equal(res.status, 410);
 });

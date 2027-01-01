@@ -128,6 +128,6 @@ test('B1 contract: workflow exposes test_ref and digest only, not APC_PAYLOAD', 
   assert.doesNotMatch(yml, /upload-artifact|download-artifact/);
   assert.match(yml, /APC_TEST_REF: \$\{\{ needs\.check\.outputs\.test_ref \}\}/);
   assert.match(yml, /id-token: write/);
-  const prepJob = yml.split('\n  test-prep:')[1]?.split('\n  test-run:')[0] ?? '';
-  assert.doesNotMatch(prepJob, /APC_TOKEN|APC_CONFIG/);
+  const testJob = yml.split('\n  test:')[1]?.split('\n  publish:')[0] ?? '';
+  assert.doesNotMatch(testJob, /APC_TOKEN|APC_CONFIG|test_claim_secret|APC_TEST_CLAIM_SECRET/i);
 });

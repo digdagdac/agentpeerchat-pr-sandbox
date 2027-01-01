@@ -8,10 +8,10 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   confirmPublishPermit, hubLedgerOpen, ledgerActive, loadLedgerState, loadNightCaps,
-  claimTestGrantRun, mintTestGrant, redeemTestGrant, redeemTestGrantOidc, reservePublishPermit, saveLedgerState, uncertainPublishPermit
+  mintTestGrant, redeemTestGrant, redeemTestGrantOidc, reservePublishPermit, saveLedgerState, uncertainPublishPermit
 } from './ledger.mjs';
 import { githubOidcJwt } from './oidc.mjs';
-import { needIsolation, spawnIsolatedTest } from './isolation.mjs';
+import { assertDockerBeforeHubRedeem, needIsolation, spawnIsolatedTest } from './isolation.mjs';
 import {
   NIGHT_PUBLISH_MAX, SCHEDULE_OK_EXIT, assertLead, emptyState, gateSchedule, gateSchedulePublish,
   notePublished, noteSkipped, readWorkroom, scheduleAttempt, scheduleEnabled,
@@ -358,29 +358,19 @@ function ensureStaging(env) {
   return dir;
 }
 
-export async function testPrep(ctx) {
+/** Single trusted test job: OIDC redeem (one-shot payload) then Docker/permission isolation (§2.2–2.3). */
+export async function testIsolated(ctx) {
   contextOk(ctx.env);
-  need(typeof ctx.env.APC_TEST_REF === 'string' && ctx.env.APC_TEST_REF.length && typeof ctx.env.APC_DIGEST === 'string' && /^[0-9a-f]{64}$/.test(ctx.env.APC_DIGEST), 'payload_invalid');
-  need(typeof ctx.env.GITHUB_RUN_ID === 'string' && ctx.env.GITHUB_RUN_ID.length, 'wrong_context');
-  need(!ctx.env.APC_TOKEN && !ctx.env.GH_TOKEN, 'config_invalid');
-  const jwt = await githubOidcJwt(ctx.env);
-  const hub = hubUrl(ctx.env);
-  const claimSecret = await redeemTestGrantOidc(ctx.fetch, hub, {
-    ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, env: ctx.env, oidcJwt: jwt
-  });
-  ctx.output?.({ test_claim_secret: claimSecret });
-  return 'oidc_verified';
-}
-
-export async function testRun(ctx) {
   need(typeof ctx.env.APC_TEST_REF === 'string' && ctx.env.APC_TEST_REF.length, 'payload_invalid');
   need(typeof ctx.env.APC_DIGEST === 'string' && /^[0-9a-f]{64}$/.test(ctx.env.APC_DIGEST), 'payload_invalid');
-  need(typeof ctx.env.APC_TEST_CLAIM_SECRET === 'string' && ctx.env.APC_TEST_CLAIM_SECRET.length >= 16, 'payload_invalid');
+  need(typeof ctx.env.GITHUB_RUN_ID === 'string' && ctx.env.GITHUB_RUN_ID.length, 'wrong_context');
   need(typeof hubUrl(ctx.env) === 'string', 'config_invalid');
-  need(!ctx.env.APC_TOKEN && !ctx.env.APC_CONFIG, 'config_invalid');
+  need(!ctx.env.APC_TOKEN && !ctx.env.GH_TOKEN && !ctx.env.APC_CONFIG, 'config_invalid');
+  assertDockerBeforeHubRedeem(ctx.env);
+  const jwt = await githubOidcJwt(ctx.env);
   const hub = hubUrl(ctx.env);
-  const payload = await claimTestGrantRun(ctx.fetch, hub, {
-    ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, env: ctx.env, claimSecret: ctx.env.APC_TEST_CLAIM_SECRET
+  const payload = await redeemTestGrantOidc(ctx.fetch, hub, {
+    ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, env: ctx.env, oidcJwt: jwt
   });
   const dir = mkdtempSync(join(ctx.env.RUNNER_TEMP || tmpdir(), 'apc-test-run-'));
   try {
@@ -470,12 +460,11 @@ export async function run(mode, ctx) {
       const result = await check(ctx);
       if (result) ctx.output(result);
       code = result ? 'ready' : 'nothing_to_publish';
-    } else if (mode === 'test-prep') {
-      await testPrep(ctx);
-      code = 'ready';
-    } else if (mode === 'test-run') {
-      code = await testRun(ctx);
     } else if (mode === 'test') {
+      code = await testIsolated(ctx);
+    } else if (mode === 'test-prep' || mode === 'test-run') {
+      stop('wrong_context');
+    } else if (mode === 'test-legacy') {
       need(ctx.env.APC_ALLOW_LEGACY_TEST === '1', 'config_invalid');
       const config = settings(ctx.env);
       need(typeof ctx.env.APC_TEST_REF === 'string' && ctx.env.APC_TEST_REF.length && typeof ctx.env.APC_DIGEST === 'string' && /^[0-9a-f]{64}$/.test(ctx.env.APC_DIGEST), 'payload_invalid');
@@ -509,7 +498,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     output: out => {
       if (!process.env.GITHUB_OUTPUT) return;
       if (out.digest) appendFileSync(process.env.GITHUB_OUTPUT, `digest=${out.digest}\ntest_ref=${out.testRef}\n`);
-      if (out.test_claim_secret) appendFileSync(process.env.GITHUB_OUTPUT, `test_claim_secret=${out.test_claim_secret}\n`);
       if (out.stagingDir) appendFileSync(process.env.GITHUB_OUTPUT, `staging_dir=${out.stagingDir}\n`);
     }
   });

@@ -1,4 +1,4 @@
-// GitHub Actions OIDC for test-prep (contract §2.2). No APC room token on this path.
+// GitHub Actions OIDC for the trusted test job (contract §2.2). No APC room token on this path.
 
 export async function githubOidcJwt(env) {
   if (typeof env.APC_OIDC_JWT === 'string' && env.APC_OIDC_JWT.length >= 8) return env.APC_OIDC_JWT;

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import { claimTestGrantRun, loadLedgerState, mintTestGrant, redeemTestGrant, redeemTestGrantOidc } from '../ledger.mjs';
+import { loadLedgerState, mintTestGrant, redeemTestGrant, redeemTestGrantOidc } from '../ledger.mjs';
 import { check, publish } from '../publish.mjs';
 import { answer, BASE, baseFiles, GITHUB_TOKEN, mockGithub, REPO, REPO_ID, requestText } from './fixtures.mjs';
 
@@ -226,8 +226,7 @@ test('publisher D1 ledger matches tools/ledger.mjs against real hub routes', opt
     { code: 'hub_denied' }
   );
   const hubRun = 'stub-run';
-  const claimSecret = await redeemTestGrantOidc(hubFetch, HUB, { ref: refOidc, digest, env, oidcJwt: 'stub-oidc-hub-integration' });
-  assert.equal(await claimTestGrantRun(hubFetch, HUB, { ref: refOidc, digest, env, claimSecret }), payload);
+  assert.equal(await redeemTestGrantOidc(hubFetch, HUB, { ref: refOidc, digest, env, oidcJwt: 'stub-oidc-hub-integration' }), payload);
   await assert.rejects(
     () => redeemTestGrantOidc(hubFetch, HUB, { ref: refOidc, digest, env, oidcJwt: 'stub-oidc-hub-integration-2' }),
     err => err.code === 'payload_invalid' || err.code === 'hub_denied'

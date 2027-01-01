@@ -21,7 +21,7 @@ test('allows manual dispatch and a disabled night schedule', () => {
   assert.match(top, /schedule:\n    - cron: '7,27,47 13,14,15,16,17,18,19,20 \* \* \*'/);
   assert.doesNotMatch(text, /pull_request_target|inputs|workflow_run|repository_dispatch/);
   assert.match(top, /cancel-in-progress: false/);
-  assert.deepEqual(Object.keys(job), ['check', 'test-prep', 'test-run', 'publish']);
+  assert.deepEqual(Object.keys(job), ['check', 'test', 'publish']);
 });
 
 test('B2 contract: no actions/cache for night state', () => {
@@ -40,30 +40,19 @@ test('check holds the room key and cannot write', () => {
   assert.doesNotMatch(job.check, /id-token: write/);
 });
 
-test('test-prep job uses OIDC only and has no room secrets', () => {
-  assert.match(job['test-prep'], /id-token: write/);
-  assert.doesNotMatch(job['test-prep'], /APC_TOKEN|APC_CONFIG|environment:/);
-  assert.match(job['test-prep'], /APC_HUB_URL/);
-  assert.match(job['test-prep'], /node tools\/publish\.mjs test-prep/);
-  assert.doesNotMatch(job['test-prep'], /upload-artifact|download-artifact/);
-  assert.doesNotMatch(job['test-prep'], /test-prep[\s\S]*APC_PAYLOAD/);
-  assert.match(job['test-prep'], /GITHUB_RUN_ID/);
-  assert.match(job['test-prep'], /test_claim_secret/);
-});
-
-test('test-run job has no id-token and no room secrets', () => {
-  assert.doesNotMatch(job['test-run'], /id-token: write/);
-  assert.doesNotMatch(job['test-run'], /APC_TOKEN|APC_CONFIG/);
-  assert.doesNotMatch(job['test-run'], /upload-artifact|download-artifact/);
-  assert.match(job['test-run'], /APC_HUB_URL/);
-  assert.match(job['test-run'], /APC_TEST_CLAIM_SECRET/);
-  assert.doesNotMatch(job['test-run'], /GITHUB_RUN_ID/);
-  assert.match(job['test-run'], /APC_TEST_ISOLATION_MODE: docker/);
-  assert.match(job['test-run'], /node tools\/publish\.mjs test-run/);
+test('single test job uses OIDC only and has no room secrets or inter-job bearer output', () => {
+  assert.match(job.test, /id-token: write/);
+  assert.doesNotMatch(job.test, /APC_TOKEN|APC_CONFIG|environment:/);
+  assert.match(job.test, /APC_HUB_URL/);
+  assert.match(job.test, /node tools\/publish\.mjs test\n/);
+  assert.doesNotMatch(job.test, /upload-artifact|download-artifact|test_claim_secret|APC_TEST_CLAIM_SECRET|claim-run/i);
+  assert.match(job.test, /GITHUB_RUN_ID/);
+  assert.doesNotMatch(job.publish, /APC_TEST_REF|test_ref/);
 });
 
 test('B1 contract: no APC_PAYLOAD in workflow outputs or env logs', () => {
   assert.doesNotMatch(text, /APC_PAYLOAD|outputs\.payload|upload-artifact|download-artifact/i);
+  assert.doesNotMatch(text, /test_claim_secret|APC_TEST_CLAIM_SECRET/i);
 });
 
 test('publish takes a hash and a result, never the payload', () => {
@@ -71,7 +60,7 @@ test('publish takes a hash and a result, never the payload', () => {
   assert.match(job.publish, /environment:\n      name: apc-publisher/);
   const pubExpr = expressions(job.publish);
   assert.ok(pubExpr.includes('needs.check.outputs.digest'));
-  assert.ok(pubExpr.includes('needs.test-run.outputs.test_result'));
+  assert.ok(pubExpr.includes('needs.test.outputs.test_result'));
   assert.ok(pubExpr.includes('github.token'));
 });
 
@@ -79,13 +68,13 @@ test('no expression is placed inside a script', () => {
   const scripts = [...text.matchAll(/^( +)run: (?:\|\n((?:\1  .*\n|\n)+)|(.*)\n)/gm)].map(match => match[2] ?? match[3]);
   for (const script of scripts) assert.ok(!script.includes('${{'), script);
   assert.ok(text.includes('node tools/publish.mjs check'));
-  assert.ok(text.includes('node tools/publish.mjs test-prep'));
-  assert.ok(text.includes('node tools/publish.mjs test-run'));
+  assert.ok(text.includes('node tools/publish.mjs test'));
   assert.ok(text.includes('node tools/publish.mjs publish'));
+  assert.doesNotMatch(text, /test-prep|test-run/);
 });
 
 test('the command prints one code and exits with 1 outside its workflow', () => {
-  for (const [mode, code] of [['check', 'wrong_context'], ['publish', 'wrong_context'], ['test-prep', 'wrong_context'], ['test-run', 'payload_invalid'], ['x', 'internal_error']]) {
+  for (const [mode, code] of [['check', 'wrong_context'], ['publish', 'wrong_context'], ['test-prep', 'wrong_context'], ['test-run', 'wrong_context'], ['test', 'wrong_context'], ['x', 'internal_error']]) {
     const { status, stdout, stderr } = spawnSync(process.execPath, ['tools/publish.mjs', mode], { cwd: root, encoding: 'utf8', env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot } });
     assert.deepEqual([status, stdout, stderr], [1, `apc-publish: ${code}\n`, '']);
   }

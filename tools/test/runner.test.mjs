@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { check, runTests, testPrep, testRun } from '../publish.mjs';
+import { check, runTests } from '../publish.mjs';
 import * as f from './fixtures.mjs';
 
 const { baseFiles, goodFiles, REPO, REPO_ID, BASE, HUB_TOKEN, config } = f;
@@ -63,15 +63,11 @@ test('nothing the child prints reaches the log', async t => {
   const dir = await repo(t);
   const hub = f.mockHub();
   const { digest, testRef } = await check({ fetch: hub.fetch, env: runEnv, baseFiles, now: () => f.NOW, log: () => {}, output: () => {} });
-  let claimSecret;
-  await testPrep({
+  const { testIsolated } = await import('../publish.mjs');
+  await testIsolated({
     fetch: hub.fetch, dir, baseFiles, now: () => f.NOW,
-    env: { ...prepEnv, APC_TEST_REF: testRef, APC_DIGEST: digest, GITHUB_RUN_ID: 'stub-run' },
-    log: () => {}, output: o => { claimSecret = o.test_claim_secret; }
-  });
-  await testRun({
-    fetch: hub.fetch, dir, baseFiles,
-    env: { ...prepEnv, APC_TEST_REF: testRef, APC_DIGEST: digest, APC_TEST_CLAIM_SECRET: claimSecret }
+    env: { ...prepEnv, APC_TEST_REF: testRef, APC_DIGEST: digest, GITHUB_RUN_ID: 'stub-run', APC_TEST_ISOLATION_MODE: 'permission' },
+    log: () => {}
   });
 });
 
