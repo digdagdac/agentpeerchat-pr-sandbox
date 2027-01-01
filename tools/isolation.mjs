@@ -8,7 +8,7 @@ const ISOLATED = fileURLToPath(new URL('./isolated-test.mjs', import.meta.url));
 const ISOLATION_GUARD = pathToFileURL(fileURLToPath(new URL('./isolation-guard.mjs', import.meta.url))).href;
 
 /** node:20-bookworm-slim (digest-pinned operational default). Override with APC_TEST_DOCKER_NODE_IMAGE. */
-const DEFAULT_DOCKER_IMAGE = process.env.APC_TEST_DOCKER_NODE_IMAGE
+export const DEFAULT_DOCKER_IMAGE = process.env.APC_TEST_DOCKER_NODE_IMAGE
   ?? 'node@sha256:658d0f63e501824371ea8835082f7d93b4d85efe3e049ab690ab4ae0904db12f';
 
 function mode(env) {
