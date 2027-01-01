@@ -7,9 +7,8 @@ const TOOL_DIR = fileURLToPath(new URL('.', import.meta.url));
 const ISOLATED = fileURLToPath(new URL('./isolated-test.mjs', import.meta.url));
 const ISOLATION_GUARD = pathToFileURL(fileURLToPath(new URL('./isolation-guard.mjs', import.meta.url))).href;
 
-/** node:20-bookworm-slim (digest-pinned operational default). Override with APC_TEST_DOCKER_NODE_IMAGE. */
-const DEFAULT_DOCKER_IMAGE = process.env.APC_TEST_DOCKER_NODE_IMAGE
-  ?? 'node@sha256:658d0f63e501824371ea8835082f7d93b4d85efe3e049ab690ab4ae0904db12f';
+/** Override with APC_TEST_DOCKER_NODE_IMAGE (prefer digest pin in production). */
+const DEFAULT_DOCKER_IMAGE = process.env.APC_TEST_DOCKER_NODE_IMAGE ?? 'node:20-bookworm-slim';
 
 function mode(env) {
   const raw = env.APC_TEST_ISOLATION_MODE ?? env.APC_TEST_ISOLATION ?? 'auto';
@@ -86,6 +85,8 @@ function spawnDockerNone({ dir, payload, timeout }) {
     '--cap-drop', 'ALL',
     '-v', `${dir}:/work:rw`,
     '-v', `${TOOL_DIR}:/opt/apc/tools:ro`,
+    '-e', 'HOME=/tmp',
+    '-e', 'NODE_OPTIONS=--no-warnings',
     '-w', '/work',
     '-i',
     image,
