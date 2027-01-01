@@ -1,15 +1,20 @@
 # Synthetic operational soak (OIDC + Docker). Dispatch only; not part of night publish.
+# Remote hub mint/secrets disabled — use tools/soak/local-oidc-selftest.mjs with APC_SOURCE for JWKS redeem self-test.
 name: APC synthetic OIDC Docker soak
 
 on:
   workflow_dispatch:
     inputs:
       test_ref:
-        description: Optional pre-minted hub grant ref (if prepare cannot use apc-publisher env)
+        description: Optional hub grant ref for manual hub URL probe (no repo secrets)
         required: false
         type: string
       digest:
-        description: Optional grant digest (default synthetic soak digest when ref set)
+        description: Optional grant digest when test_ref is set
+        required: false
+        type: string
+      hub_url:
+        description: Optional HTTPS hub origin for redeem probe only
         required: false
         type: string
   push:
@@ -28,7 +33,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       id-token: write
-    environment: apc-publisher
     steps:
       - name: Checkout tools
         uses: actions/checkout@v4
@@ -42,24 +46,11 @@ jobs:
         run: |
           docker version
           docker pull node:20-bookworm-slim@sha256:3d0f05455dea2c82e2f76e7e2543964c30f6b7d673fc1a83286736d44fe4c41c
-      - name: Optional synthetic grant mint
-        id: mint
-        continue-on-error: true
-        env:
-          APC_TOKEN: ${{ secrets.APC_PUBLISHER_TOKEN }}
-          APC_CONFIG: ${{ secrets.APC_PUBLISHER_CONFIG }}
-          APC_HUB_URL: ${{ vars.APC_HUB_URL }}
-          APC_SOAK_TASK_ID: ${{ vars.APC_SOAK_TASK_ID }}
-          APC_SOAK_SUBMISSION_ID: ${{ vars.APC_SOAK_SUBMISSION_ID }}
-          GITHUB_RUN_ID: ${{ github.run_id }}
-          GITHUB_SHA: ${{ github.sha }}
-        run: node tools/soak/mint-synthetic-grant.mjs
       - name: Synthetic OIDC and Docker soak
         env:
-          APC_HUB_URL: ${{ vars.APC_HUB_URL }}
-          APC_CONFIG: ${{ secrets.APC_PUBLISHER_CONFIG }}
-          APC_TEST_REF: ${{ inputs.test_ref || steps.mint.outputs.test_ref }}
-          APC_DIGEST: ${{ inputs.digest || steps.mint.outputs.digest }}
+          APC_HUB_URL: ${{ inputs.hub_url }}
+          APC_TEST_REF: ${{ inputs.test_ref }}
+          APC_DIGEST: ${{ inputs.digest }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           GITHUB_SHA: ${{ github.sha }}
           APC_OIDC_AUDIENCE: apc-publisher-test

@@ -7,7 +7,7 @@ const TOOL_DIR = fileURLToPath(new URL('.', import.meta.url));
 const ISOLATED = fileURLToPath(new URL('./isolated-test.mjs', import.meta.url));
 const ISOLATION_GUARD = pathToFileURL(fileURLToPath(new URL('./isolation-guard.mjs', import.meta.url))).href;
 
-/** node:20-bookworm-slim (digest-pinned operational default). Override with APC_TEST_DOCKER_NODE_IMAGE. */
+/** node:20-bookworm-slim (digest-pinned; amd64 manifest verified 2027-01-01). Body 28e454e used stale digest; soak 6101b62 added tmpfs uid/mode. */
 export const DEFAULT_DOCKER_IMAGE = process.env.APC_TEST_DOCKER_NODE_IMAGE
   ?? 'node:20-bookworm-slim@sha256:3d0f05455dea2c82e2f76e7e2543964c30f6b7d673fc1a83286736d44fe4c41c';
 
