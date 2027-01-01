@@ -11,7 +11,7 @@ const manifest = JSON.parse(Buffer.concat(chunks).toString('utf8'));
 if (!manifest?.digest || !manifest?.payload) process.exit(2);
 for (const key of ['APC_TOKEN', 'GITHUB_TOKEN', 'GH_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN', 'ACTIONS_ID_TOKEN_REQUEST_URL']) {
   if (process.env[key]) {
-    if (process.env.APC_SOAK_DIAG === '1') console.error('isolated_fail:env_token');
+    if (process.env.APC_SOAK_DIAG === '1') console.log('isolated_fail:env_token');
     process.exit(3);
   }
 }
@@ -22,6 +22,6 @@ try {
   runTests({ dir, payload: manifest.payload });
   process.exit(0);
 } catch (error) {
-  if (process.env.APC_SOAK_DIAG === '1') console.error(`isolated_fail:${error?.code ?? 'unknown'}`);
+  if (process.env.APC_SOAK_DIAG === '1') console.log(`isolated_fail:${error?.code ?? 'unknown'}`);
   process.exit(1);
 }
