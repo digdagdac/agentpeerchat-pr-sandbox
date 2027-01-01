@@ -1,0 +1,48 @@
+{
+  "generatedFrom": "033275138bd686592b30b8efa76682ffd80f28c2",
+  "note": "isolated-test.mjs includes APC_SOAK_PROBE_EMPTY_WORK soak patch",
+  "files": [
+    {
+      "sourceAt": "033275138bd686592b30b8efa76682ffd80f28c2:tools/isolated-test.mjs (soak empty-work probe patch)",
+      "bundlePath": "tools/soak/_bundle/isolated-test.mjs",
+      "sha256": "7ec31125edf25ea5ce97b859ca07da9ade918014baa65fbd7faae5eed616fed9",
+      "bytes": 1520
+    },
+    {
+      "sourceAt": "033275138bd686592b30b8efa76682ffd80f28c2:tools/isolation-guard.mjs",
+      "bundlePath": "tools/soak/_bundle/isolation-guard.mjs",
+      "sha256": "9a90072e66d0a5e26824a23a08532b72104f5fc237a32f95cec389368b007283",
+      "bytes": 1368
+    },
+    {
+      "sourceAt": "033275138bd686592b30b8efa76682ffd80f28c2:tools/isolation.mjs",
+      "bundlePath": "tools/soak/_bundle/isolation.mjs",
+      "sha256": "e8bc80fea8da8165769ce221586298e467dae4316374bdfcc009f4f2dc7a3e67",
+      "bytes": 5650
+    },
+    {
+      "sourceAt": "033275138bd686592b30b8efa76682ffd80f28c2:tools/ledger.mjs",
+      "bundlePath": "tools/soak/_bundle/ledger.mjs",
+      "sha256": "250bacfc2f5e14f76fa25bff571079adf26035a5bffb6c3224d6b999858e97d9",
+      "bytes": 7736
+    },
+    {
+      "sourceAt": "033275138bd686592b30b8efa76682ffd80f28c2:tools/night.mjs",
+      "bundlePath": "tools/soak/_bundle/night.mjs",
+      "sha256": "17b97d96954198ce62e759ed43785cc508120e451d7b9595d1863e6c71fe7f99",
+      "bytes": 10602
+    },
+    {
+      "sourceAt": "033275138bd686592b30b8efa76682ffd80f28c2:tools/oidc.mjs",
+      "bundlePath": "tools/soak/_bundle/oidc.mjs",
+      "sha256": "60e57df706707f20458bea44516cc4678d739b6cc44613fa6b3ccceb007adfce",
+      "bytes": 1098
+    },
+    {
+      "sourceAt": "033275138bd686592b30b8efa76682ffd80f28c2:tools/publish.mjs",
+      "bundlePath": "tools/soak/_bundle/publish.mjs",
+      "sha256": "b982564b0b3010ca7e59f8f06fe6fec8af558b63aea0d6ef3e5b3b6db5761884",
+      "bytes": 27650
+    }
+  ]
+}
