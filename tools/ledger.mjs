@@ -46,7 +46,7 @@ export async function saveLedgerState(fetch, config, env, state, { authHeader })
   const repositoryId = repoId(env);
   if (!repositoryId) return;
   const headers = { Authorization: authHeader, 'content-type': 'application/json' };
-  if (state._stateVersion != null && Number.isInteger(state._stateVersion)) headers['If-Match'] = String(state._stateVersion);
+  headers['If-Match'] = String(Number.isInteger(state._stateVersion) ? state._stateVersion : 0);
   const reply = await fetch(`${config.url}/api/v1/publisher/night/state?repository_id=${repositoryId}`, {
     method: 'PUT', redirect: 'error', headers,
     body: JSON.stringify(state, (k, v) => (k.startsWith('_') ? undefined : v))
@@ -118,6 +118,20 @@ export async function redeemTestGrantOidc(fetch, hubUrl, { ref, digest, env, oid
     method: 'POST', redirect: 'error',
     headers: { Authorization: `Bearer ${oidcJwt}`, 'content-type': 'application/json' },
     body: JSON.stringify({ repository_id: repositoryId, digest })
+  });
+  if (reply.status === 403) throw Object.assign(new Error('hub_denied'), { code: 'hub_denied' });
+  if (reply.status === 409 || reply.status === 410 || reply.status === 404) throw Object.assign(new Error('payload_invalid'), { code: 'payload_invalid' });
+  if (!reply.ok) throw Object.assign(new Error('hub_unavailable'), { code: 'hub_unavailable' });
+  const data = await reply.json();
+  if (data.digest !== digest || data.verified !== true) throw Object.assign(new Error('payload_invalid'), { code: 'payload_invalid' });
+}
+
+export async function claimTestGrantRun(fetch, hubUrl, { ref, digest, env, runId }) {
+  const repositoryId = repoId(env);
+  const reply = await fetch(`${hubUrl}/api/v1/publisher/test-grants/${encodeURIComponent(ref)}/claim-run`, {
+    method: 'POST', redirect: 'error',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ repository_id: repositoryId, digest, run_id: String(runId) })
   });
   if (reply.status === 403) throw Object.assign(new Error('hub_denied'), { code: 'hub_denied' });
   if (reply.status === 409 || reply.status === 410 || reply.status === 404) throw Object.assign(new Error('payload_invalid'), { code: 'payload_invalid' });

@@ -51,7 +51,7 @@ test('ADV_B2_MANUAL_BYPASSES_ACTIVE_NIGHT: manual publish blocked when caps at l
   hub.ledgerState = { ...emptyState(1), night: '20261231', published: 3, _hubLedger: true, _stateVersion: 0 };
   const lines = [];
   const status = await run('publish', {
-    fetch: hub.fetch, env: { ...common, APC_SCHEDULE_ATTEMPT: '0', APC_SCHEDULE_ENABLED: 'true', APC_SCHEDULE_PHASE: 'publish', APC_DIGEST: 'a'.repeat(64), APC_TEST_RESULT: 'success', GH_TOKEN: f.GITHUB_TOKEN },
+    fetch: hub.fetch, env: { ...common, APC_SCHEDULE_ATTEMPT: '0', APC_SCHEDULE_ENABLED: 'true', APC_DIGEST: 'a'.repeat(64), APC_TEST_RESULT: 'success', GH_TOKEN: f.GITHUB_TOKEN },
     baseFiles: f.baseFiles, now: () => KST_IN, log: l => lines.push(l), output: () => {}
   });
   assert.equal(status, 1);

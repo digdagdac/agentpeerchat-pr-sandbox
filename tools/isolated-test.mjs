@@ -1,5 +1,5 @@
 // Runs submitted tests in a minimal OS environment (contract §2.3). Invoked only from test-run.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runTests } from './publish.mjs';
 
@@ -14,4 +14,5 @@ for (const [path, content] of Object.entries(JSON.parse(Buffer.from(manifest.bas
   writeFileSync(join(dir, path), content);
 }
 runTests({ dir, payload: manifest.payload });
+unlinkSync(join(dir, 'manifest.json'));
 process.exit(0);

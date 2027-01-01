@@ -45,19 +45,21 @@ test('test-prep job uses OIDC only and has no room secrets', () => {
   assert.doesNotMatch(job['test-prep'], /APC_TOKEN|APC_CONFIG|environment:/);
   assert.match(job['test-prep'], /APC_HUB_URL/);
   assert.match(job['test-prep'], /node tools\/publish\.mjs test-prep/);
-  assert.match(job['test-prep'], /upload-artifact@v4/);
+  assert.doesNotMatch(job['test-prep'], /upload-artifact|download-artifact/);
   assert.doesNotMatch(job['test-prep'], /test-prep[\s\S]*APC_PAYLOAD/);
+  assert.match(job['test-prep'], /GITHUB_RUN_ID/);
 });
 
 test('test-run job has no id-token and no room secrets', () => {
   assert.doesNotMatch(job['test-run'], /id-token: write/);
-  assert.doesNotMatch(job['test-run'], /APC_TOKEN|APC_CONFIG|APC_HUB_URL/);
-  assert.match(job['test-run'], /download-artifact@v4/);
+  assert.doesNotMatch(job['test-run'], /APC_TOKEN|APC_CONFIG/);
+  assert.doesNotMatch(job['test-run'], /upload-artifact|download-artifact/);
+  assert.match(job['test-run'], /APC_HUB_URL/);
   assert.match(job['test-run'], /node tools\/publish\.mjs test-run/);
 });
 
 test('B1 contract: no APC_PAYLOAD in workflow outputs or env logs', () => {
-  assert.doesNotMatch(text, /APC_PAYLOAD|outputs\.payload/);
+  assert.doesNotMatch(text, /APC_PAYLOAD|outputs\.payload|upload-artifact|download-artifact/i);
 });
 
 test('publish takes a hash and a result, never the payload', () => {

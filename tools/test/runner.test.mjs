@@ -63,13 +63,15 @@ test('nothing the child prints reaches the log', async t => {
   const dir = await repo(t);
   const hub = f.mockHub();
   const { digest, testRef } = await check({ fetch: hub.fetch, env: runEnv, baseFiles, now: () => f.NOW, log: () => {}, output: () => {} });
-  const staging = await testPrep({
+  await testPrep({
     fetch: hub.fetch, dir, baseFiles, now: () => f.NOW,
-    env: { ...prepEnv, APC_TEST_REF: testRef, APC_DIGEST: digest },
+    env: { ...prepEnv, APC_TEST_REF: testRef, APC_DIGEST: digest, GITHUB_RUN_ID: 'stub-run' },
     log: () => {}, output: () => {}
   });
-  t.after(() => rm(staging, { recursive: true, force: true }).catch(() => {}));
-  testRun({ dir, env: { APC_TEST_STAGING_DIR: staging }, baseFiles });
+  await testRun({
+    fetch: hub.fetch, dir, baseFiles,
+    env: { ...prepEnv, APC_TEST_REF: testRef, APC_DIGEST: digest, GITHUB_RUN_ID: 'stub-run' }
+  });
 });
 
 test('refuses a payload that is not the two known files', async t => {

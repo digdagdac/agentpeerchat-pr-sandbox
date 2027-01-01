@@ -44,7 +44,7 @@ jobs:
           APC_SCHEDULE_PHASE: check
         run: node tools/publish.mjs check
 
-  # OIDC mint only; no test code execution in this job.
+  # OIDC verifies the grant on the hub only; submission bytes stay on the private hub grant.
   test-prep:
     needs: check
     if: needs.check.outputs.digest != ''
@@ -52,8 +52,6 @@ jobs:
     timeout-minutes: 3
     permissions:
       id-token: write
-    outputs:
-      staging_dir: ${{ steps.test-prep.outputs.staging_dir }}
     steps:
       - name: Fetch this main commit
         shell: bash
@@ -63,22 +61,15 @@ jobs:
           git fetch --quiet --no-tags --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Prepare isolated test workspace
-        id: test-prep
+      - name: Verify OIDC against hub grant
         env:
           APC_HUB_URL: ${{ vars.APC_HUB_URL }}
           APC_TEST_REF: ${{ needs.check.outputs.test_ref }}
           APC_DIGEST: ${{ needs.check.outputs.digest }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
         run: node tools/publish.mjs test-prep
-      - name: Upload staging (not logged; artifact is private to the workflow run)
-        uses: actions/upload-artifact@v4
-        with:
-          name: apc-test-staging
-          path: ${{ steps.test-prep.outputs.staging_dir }}
-          retention-days: 1
-          if-no-files-found: error
 
-  # No id-token: write; loads staging from artifact and runs submitted tests only.
+  # No id-token: write; loads submission from hub grant bound to this workflow run id.
   test-run:
     needs: [check, test-prep]
     if: needs.check.outputs.digest != ''
@@ -96,15 +87,13 @@ jobs:
           git fetch --quiet --no-tags --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - name: Download staging workspace
-        uses: actions/download-artifact@v4
-        with:
-          name: apc-test-staging
-          path: apc-test-staging
       - name: Run submitted tests in isolation
         id: test-run
         env:
-          APC_TEST_STAGING_DIR: ${{ github.workspace }}/apc-test-staging
+          APC_HUB_URL: ${{ vars.APC_HUB_URL }}
+          APC_TEST_REF: ${{ needs.check.outputs.test_ref }}
+          APC_DIGEST: ${{ needs.check.outputs.digest }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
         run: node tools/publish.mjs test-run
 
   publish:

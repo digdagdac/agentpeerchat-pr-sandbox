@@ -2,14 +2,13 @@
 // Every string from the room is untrusted. Logs carry one code from REASONS or STATES and nothing else.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { mkdtempSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   confirmPublishPermit, hubLedgerOpen, ledgerActive, loadLedgerState, loadNightCaps,
-  mintTestGrant, redeemTestGrant, redeemTestGrantOidc, reservePublishPermit, saveLedgerState, uncertainPublishPermit
+  claimTestGrantRun, mintTestGrant, redeemTestGrant, redeemTestGrantOidc, reservePublishPermit, saveLedgerState, uncertainPublishPermit
 } from './ledger.mjs';
 import { githubOidcJwt } from './oidc.mjs';
 import {
@@ -232,15 +231,15 @@ async function persistState(ctx, config, state) {
   if (ledgerActive(ctx.env) || state?._hubLedger) await saveLedgerState(ctx.fetch, config, ctx.env, state, { authHeader: authHeader(ctx.env) });
 }
 
-async function assertManualPublishAllowed(ctx, config) {
+async function assertManualPublishAllowed(ctx, config, { publishing = false } = {}) {
   if ((scheduleAttempt(ctx.env) ?? 0) > 0) return;
   const caps = await loadNightCaps(ctx.fetch, config, ctx.env, { authHeader: authHeader(ctx.env) });
   if (!caps?.schedule_active) return;
-  if (ctx.env.APC_SCHEDULE_PHASE === 'publish') stop('schedule_manual_forbidden');
+  if (publishing) stop('schedule_manual_forbidden');
   if (caps.published >= NIGHT_PUBLISH_MAX) stop('schedule_limit_published');
 }
 
-async function withRequest(ctx, action) {
+async function withRequest(ctx, action, { manualPublish = false } = {}) {
   const config = settings(ctx.env), room = roomClient(ctx, config), now = ctx.now();
   const scheduled = (scheduleAttempt(ctx.env) ?? 0) > 0;
   let state = null;
@@ -303,7 +302,7 @@ async function withRequest(ctx, action) {
   }
   const { items } = await room.read(`/threads/${config.room}/tasks`);
   need(Array.isArray(items), 'hub_unavailable');
-  if (ctx.env.APC_SCHEDULE_PHASE === 'publish' || !scheduled) await assertManualPublishAllowed(ctx, config);
+  if (!scheduled) await assertManualPublishAllowed(ctx, config, { publishing: manualPublish });
   for (const task of manualCandidates(items, config, now)) {
     const { message } = await room.read(`/messages/${task.source_message_id}`);
     const result = await tryTask(ctx, config, room, task, message, action, { state: null, scheduled: false });
@@ -358,28 +357,44 @@ function ensureStaging(env) {
 export async function testPrep(ctx) {
   contextOk(ctx.env);
   need(typeof ctx.env.APC_TEST_REF === 'string' && ctx.env.APC_TEST_REF.length && typeof ctx.env.APC_DIGEST === 'string' && /^[0-9a-f]{64}$/.test(ctx.env.APC_DIGEST), 'payload_invalid');
+  need(typeof ctx.env.GITHUB_RUN_ID === 'string' && ctx.env.GITHUB_RUN_ID.length, 'wrong_context');
   need(!ctx.env.APC_TOKEN && !ctx.env.GH_TOKEN, 'config_invalid');
   const jwt = await githubOidcJwt(ctx.env);
   const hub = hubUrl(ctx.env);
-  const payload = await redeemTestGrantOidc(ctx.fetch, hub, { ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, env: ctx.env, oidcJwt: jwt });
-  const dir = ensureStaging(ctx.env);
-  writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
-    digest: ctx.env.APC_DIGEST,
-    payload,
-    baseFiles: Buffer.from(JSON.stringify(ctx.baseFiles)).toString('base64')
-  }), { mode: 0o600 });
-  ctx.output?.({ stagingDir: dir });
-  return dir;
+  await redeemTestGrantOidc(ctx.fetch, hub, {
+    ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, env: ctx.env, oidcJwt: jwt, runId: ctx.env.GITHUB_RUN_ID
+  });
+  return 'oidc_verified';
 }
 
-export function testRun(ctx) {
-  const dir = ctx.env.APC_TEST_STAGING_DIR;
-  need(typeof dir === 'string' && dir.length, 'payload_invalid');
+export async function testRun(ctx) {
+  need(typeof ctx.env.APC_TEST_REF === 'string' && ctx.env.APC_TEST_REF.length, 'payload_invalid');
+  need(typeof ctx.env.APC_DIGEST === 'string' && /^[0-9a-f]{64}$/.test(ctx.env.APC_DIGEST), 'payload_invalid');
+  need(typeof ctx.env.GITHUB_RUN_ID === 'string' && ctx.env.GITHUB_RUN_ID.length, 'wrong_context');
+  need(typeof hubUrl(ctx.env) === 'string', 'config_invalid');
   need(!ctx.env.APC_TOKEN && !ctx.env.APC_CONFIG, 'config_invalid');
-  const childEnv = Object.fromEntries(['PATH', 'HOME', 'SystemRoot'].filter(name => process.env[name]).map(name => [name, process.env[name]]));
-  const child = spawnSync(process.execPath, [fileURLToPath(new URL('./isolated-test.mjs', import.meta.url)), dir],
-    { cwd: ctx.dir, env: childEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL' });
-  need(child.status === 0 && !child.error, 'tests_failed');
+  const hub = hubUrl(ctx.env);
+  const payload = await claimTestGrantRun(ctx.fetch, hub, {
+    ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, env: ctx.env, runId: ctx.env.GITHUB_RUN_ID
+  });
+  const dir = mkdtempSync(join(ctx.env.RUNNER_TEMP || tmpdir(), 'apc-test-run-'));
+  try {
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    mkdirSync(join(dir, 'test'), { recursive: true });
+    const childEnv = Object.fromEntries(['PATH', 'HOME', 'SystemRoot'].filter(name => process.env[name]).map(name => [name, process.env[name]]));
+    const manifestPath = join(dir, 'manifest.json');
+    writeFileSync(manifestPath, JSON.stringify({
+      digest: ctx.env.APC_DIGEST,
+      payload,
+      baseFiles: Buffer.from(JSON.stringify(ctx.baseFiles)).toString('base64')
+    }), { mode: 0o600 });
+    const child = spawnSync(process.execPath, [fileURLToPath(new URL('./isolated-test.mjs', import.meta.url)), dir],
+      { cwd: ctx.dir, env: childEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, killSignal: 'SIGKILL' });
+    need(child.status === 0 && !child.error, 'tests_failed');
+    need(!existsSync(manifestPath), 'tests_failed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
   return 'isolated_passed';
 }
 
@@ -399,7 +414,7 @@ export async function publish(ctx) {
     need(request.digest === ctx.env.APC_DIGEST, 'content_changed');
     need(ctx.env.APC_TEST_RESULT === 'success', 'tests_failed');
     return { link: `https://github.com/${REPO}/pull/${await draft(ctx, request)}` };
-  });
+  }, { manualPublish: true });
   need(result, 'nothing_to_publish');
   return 'published';
 }
@@ -457,7 +472,7 @@ export async function run(mode, ctx) {
       await testPrep(ctx);
       code = 'ready';
     } else if (mode === 'test-run') {
-      code = testRun(ctx);
+      code = await testRun(ctx);
     } else if (mode === 'test') {
       need(ctx.env.APC_ALLOW_LEGACY_TEST === '1', 'config_invalid');
       const config = settings(ctx.env);
