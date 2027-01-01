@@ -2,9 +2,21 @@
 // Every string from the room is untrusted. Logs carry one code from REASONS or STATES and nothing else.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  confirmPublishPermit, hubLedgerOpen, ledgerActive, loadLedgerState, loadNightCaps,
+  mintTestGrant, redeemTestGrant, redeemTestGrantOidc, reservePublishPermit, saveLedgerState, uncertainPublishPermit
+} from './ledger.mjs';
+import { githubOidcJwt } from './oidc.mjs';
+import { assertDockerBeforeHubRedeem, needIsolation, spawnIsolatedTest } from './isolation.mjs';
+import {
+  NIGHT_PUBLISH_MAX, SCHEDULE_OK_EXIT, assertLead, emptyState, gateSchedule, gateSchedulePublish,
+  notePublished, noteSkipped, readWorkroom, scheduleAttempt, scheduleEnabled,
+  scheduledFailure, selectScheduled, taskRow, undoScheduledAttempt
+} from './night.mjs';
 
 const REPO = 'digdagdac/agentpeerchat-pr-sandbox', REPO_ID = 1512495837, MAIN = 'refs/heads/main';
 const API = 'https://api.github.com', BOT_ID = 41898282;   // github-actions[bot]
@@ -20,9 +32,11 @@ export const REASONS = {
   path_not_allowed: true, content_characters: true, content_empty: true, content_forbidden: true, import_not_allowed: true, no_change: true,
   tests_failed: true, conflict: true, pr_forbidden: true,
   content_changed: false, source_not_owner: false, wrong_context: false, config_invalid: false, wrong_identity: false, payload_invalid: false, nothing_to_publish: false,
-  hub_denied: false, hub_unavailable: false, reply_limited: false, reply_conflict: false, github_denied: false, github_unavailable: false, internal_error: false
+  hub_denied: false, hub_unavailable: false, reply_limited: false, reply_conflict: false, github_denied: false, github_unavailable: false, internal_error: false,
+  schedule_idle: false, schedule_outside_window: false, schedule_limit_attempts: false, schedule_limit_published: false, schedule_deferred: false,
+  state_corrupt: false, state_unavailable: false, oidc_unavailable: false, schedule_manual_forbidden: false, isolation_unavailable: false
 };
-const STATES = ['ready', 'tests_passed', 'published'];
+const STATES = ['ready', 'tests_passed', 'isolated_passed', 'published'];
 
 class Stop extends Error {
   constructor(code) { super(code); this.code = code; }
@@ -98,8 +112,22 @@ async function call(fetch, url, { method = 'GET', headers, body, trouble }) {
   } catch { return stop(trouble); }
 }
 
-function settings(env) {
+function contextOk(env) {
   need(env.GITHUB_REPOSITORY === REPO && env.GITHUB_REPOSITORY_ID === String(REPO_ID) && env.GITHUB_REF === MAIN && isSha(env.GITHUB_SHA), 'wrong_context');
+}
+
+function hubUrl(env) {
+  if (typeof env.APC_HUB_URL === 'string' && env.APC_HUB_URL.startsWith('https://')) return env.APC_HUB_URL.replace(/\/$/, '');
+  try {
+    const config = JSON.parse(env.APC_CONFIG);
+    const url = new URL(config.url);
+    need(url.protocol === 'https:', 'config_invalid');
+    return url.origin;
+  } catch { stop('config_invalid'); }
+}
+
+function settings(env) {
+  contextOk(env);
   let config, url;
   try { config = JSON.parse(env.APC_CONFIG); url = new URL(config.url); } catch { stop('config_invalid'); }
   need(exact(config, ['url', 'room', 'owner', 'author', 'reviewer']) && url.protocol === 'https:' && url.origin === config.url, 'config_invalid');
@@ -128,40 +156,164 @@ function roomClient({ fetch, env }, config) {
 
 // ---- The request, read the same way by check and publish
 
-async function withRequest(ctx, action) {
+function authHeader(env) {
+  return `Bearer ${env.APC_TOKEN}`;
+}
+
+function taskEligible(task, config, now) {
+  return plain(task) && task.room_id === config.room && task.kind === KIND && task.guarded === 1 && task.status === 'done' &&
+    task.assignee_id === config.author && task.reviewer_id === config.reviewer && Number.isSafeInteger(task.seq) && task.seq > 0 &&
+    [task.id, task.source_message_id, task.active_submission_id].every(isId) &&
+    now - Date.parse(task.finished_at) <= WINDOW && now - Date.parse(task.finished_at) >= -300_000;
+}
+
+function assertTaskEligible(task, config, now) {
+  need(taskEligible(task, config, now), 'not_approved');
+}
+
+function manualCandidates(items, config, now) {
+  return items.filter(task => taskEligible(task, config, now)).sort((a, b) => b.seq - a.seq);
+}
+
+async function tryTask(ctx, config, room, task, message, action, { state, scheduled, permitPublish = false }) {
+  need(plain(message), 'hub_unavailable');
+  const hasMarker = JSON.stringify(message.content ?? null).includes('APC-PR');
+  if (!hasMarker) {
+    if (scheduled && state) noteSkipped(state, task.id);
+    return null;
+  }
+  let permitId = null;
+  try {
+    need(message.id === task.source_message_id && message.thread_id === config.room && message.sender_id === config.owner && message.type === 'text' && message.reply_to == null, 'source_not_owner');
+    const request = await validate(ctx, config, room, task, message);
+    if (permitPublish && state && (ledgerActive(ctx.env) || hubLedgerOpen(state))) {
+      const reserved = await reservePublishPermit(ctx.fetch, config, ctx.env, {
+        task_id: task.id, submission_id: task.active_submission_id, digest: request.digest, base_sha: request.base
+      }, { authHeader: authHeader(ctx.env) });
+      permitId = reserved.permit_id;
+      if (Number.isInteger(reserved.published)) state.published = reserved.published;
+      if (Number.isInteger(reserved.state_version)) state._stateVersion = reserved.state_version;
+    }
+    const result = await action(request);
+    if (permitId) await confirmPublishPermit(ctx.fetch, config, ctx.env, permitId, { authHeader: authHeader(ctx.env) });
+    if (result?.link) {
+      await room.reply(message.id, `apc-pr-${task.active_submission_id}`,
+        `초안 PR을 만들었습니다: ${result.link}\n과제: ${task.id}\nPR에서 "Approve workflows to run"을 눌러 검사를 시작하세요. 병합은 직접 결정합니다.`);
+      if (state) notePublished(state, task.id, { skipCount: Boolean(permitId) });
+    }
+    return result;
+  } catch (error) {
+    if (permitId) {
+      try { await uncertainPublishPermit(ctx.fetch, config, ctx.env, permitId, { authHeader: authHeader(ctx.env) }); } catch { /* leave uncertain */ }
+    }
+    const code = error instanceof Stop ? error.code : 'internal_error';
+    if (state && scheduled) scheduledFailure(state, task.id, code);
+    if (error instanceof Stop && REASONS[error.code]) {
+      const row = state ? taskRow(state, task.id) : null;
+      if (!row || !row.notified) {
+        try {
+          await room.reply(message.id, `apc-pr-refused-${task.active_submission_id}-${error.code}`,
+            `PR을 만들지 못했습니다. 사유: ${error.code}\n과제: ${task.id}\n기준 커밋이 바뀌었으면(base_stale) 새 요청을 쓰세요. 이미 병합한 요청이면 무시해도 됩니다.`);
+          if (row) row.notified = 1;
+        } catch { /* reply failure leaves notified unset for a later attempt */ }
+      }
+    }
+    throw error;
+  }
+}
+
+async function loadScheduledState(ctx, config) {
+  const state = await loadLedgerState(ctx.fetch, config, ctx.env, { authHeader: authHeader(ctx.env) });
+  if (state === null) stop('state_unavailable');
+  return state;
+}
+
+async function persistState(ctx, config, state) {
+  if (ledgerActive(ctx.env) || state?._hubLedger) await saveLedgerState(ctx.fetch, config, ctx.env, state, { authHeader: authHeader(ctx.env) });
+}
+
+async function assertManualPublishAllowed(ctx, config, { publishing = false } = {}) {
+  if ((scheduleAttempt(ctx.env) ?? 0) > 0) return;
+  const caps = await loadNightCaps(ctx.fetch, config, ctx.env, { authHeader: authHeader(ctx.env) });
+  if (!caps?.schedule_active) return;
+  if (publishing) stop('schedule_manual_forbidden');
+  if (caps.published >= NIGHT_PUBLISH_MAX) stop('schedule_limit_published');
+}
+
+async function withRequest(ctx, action, { manualPublish = false } = {}) {
   const config = settings(ctx.env), room = roomClient(ctx, config), now = ctx.now();
-  // A key of the owner, or of an agent that may sign in as the owner or invite agents, reaches far past this room.
+  const scheduled = (scheduleAttempt(ctx.env) ?? 0) > 0;
+  let state = null;
+  if (scheduled) {
+    if (!scheduleEnabled(ctx.env)) stop('schedule_idle');
+    state = await loadScheduledState(ctx, config);
+  }
+  if (scheduled) {
+    const gate = ctx.env.APC_SCHEDULE_PHASE === 'publish'
+      ? gateSchedulePublish(state, ctx.env, now)
+      : gateSchedule(state, ctx.env, now);
+    if (gate.mode === 'idle') stop(gate.code);
+  }
   const { principal } = await room.read('/me');
   need(principal?.kind === 'agent' && principal.can_invite_agents === 0 && principal.can_help_owner_login === 0 &&
     ![config.owner, config.author, config.reviewer].includes(principal.id), 'wrong_identity');
+  if (scheduled) {
+    if (ctx.env.APC_SCHEDULE_PHASE === 'publish') {
+      state.meter.hub_reads += 1;
+      const workroom = await readWorkroom(room, config, state.seq_floor, state.meter);
+      need(assertLead(workroom, now), 'hub_unavailable');
+      const sel = state.selected;
+      need(sel && isId(sel.task_id), 'nothing_to_publish');
+      const task = workroom.tasks.find(t => t?.id === sel.task_id);
+      need(task, 'content_changed');
+      assertTaskEligible(task, config, now);
+      const { message } = await room.read(`/messages/${task.source_message_id}`);
+      state.meter.hub_reads += 1;
+      try {
+        const result = await tryTask(ctx, config, room, task, message, action, { state, scheduled: true, permitPublish: true });
+        await persistState(ctx, config, state);
+        return result;
+      } catch (error) {
+        await persistState(ctx, config, state);
+        throw error;
+      }
+    }
+    for (;;) {
+      state.meter.hub_reads += 1;
+      const workroom = await readWorkroom(room, config, state.seq_floor, state.meter);
+      need(assertLead(workroom, now), 'hub_unavailable');
+      const pick = selectScheduled(state, ctx.env, now, workroom, config);
+      if (pick.mode === 'idle') stop(pick.code);
+      const task = pick.task;
+      const { message } = await room.read(`/messages/${task.source_message_id}`);
+      state.meter.hub_reads += 1;
+      try {
+        const result = await tryTask(ctx, config, room, task, message, action, { state, scheduled: true });
+        if (result === null) { undoScheduledAttempt(state); continue; }
+        await persistState(ctx, config, state);
+        return result;
+      } catch (error) {
+        await persistState(ctx, config, state);
+        const row = state.tasks[task.id];
+        if (error instanceof Stop && row?.phase === 'recover') stop('schedule_deferred');
+        if (error instanceof Stop && row && ['failed', 'skipped'].includes(row.phase)) continue;
+        throw error;
+      }
+    }
+  }
   const { items } = await room.read(`/threads/${config.room}/tasks`);
   need(Array.isArray(items), 'hub_unavailable');
-  const candidates = items.filter(task => plain(task) && task.room_id === config.room && task.kind === KIND && task.guarded === 1 && task.status === 'done' &&
-    task.assignee_id === config.author && task.reviewer_id === config.reviewer && Number.isSafeInteger(task.seq) && task.seq > 0 &&
-    [task.id, task.source_message_id, task.active_submission_id].every(isId) &&
-    now - Date.parse(task.finished_at) <= WINDOW && now - Date.parse(task.finished_at) >= -300_000).sort((a, b) => b.seq - a.seq);
-  for (const task of candidates) {
+  if (!scheduled) await assertManualPublishAllowed(ctx, config, { publishing: manualPublish });
+  for (const task of manualCandidates(items, config, now)) {
     const { message } = await room.read(`/messages/${task.source_message_id}`);
-    need(plain(message), 'hub_unavailable');
-    if (!JSON.stringify(message.content ?? null).includes('APC-PR')) continue;
-    need(message.id === task.source_message_id && message.thread_id === config.room && message.sender_id === config.owner && message.type === 'text' && message.reply_to == null, 'source_not_owner');
-    try {
-      const request = await validate(ctx, config, room, task, message);
-      const result = await action(request);
-      if (result.link) await room.reply(message.id, `apc-pr-${task.active_submission_id}`,
-        `초안 PR을 만들었습니다: ${result.link}\n과제: ${task.id}\nPR에서 "Approve workflows to run"을 눌러 검사를 시작하세요. 병합은 직접 결정합니다.`);
-      return result;
-    } catch (error) {
-      // The reason matters more than the message about it, so a failed message is ignored here.
-      if (error instanceof Stop && REASONS[error.code]) await room.reply(message.id, `apc-pr-refused-${task.active_submission_id}-${error.code}`,
-        `PR을 만들지 못했습니다. 사유: ${error.code}\n과제: ${task.id}\n기준 커밋이 바뀌었으면(base_stale) 새 요청을 쓰세요. 이미 병합한 요청이면 무시해도 됩니다.`).catch(() => {});
-      throw error;
-    }
+    const result = await tryTask(ctx, config, room, task, message, action, { state: null, scheduled: false });
+    if (result) return result;
   }
   return null;
 }
 
-async function validate({ env, baseFiles }, config, room, task, message) {
+async function validate({ env, baseFiles, now: nowFn }, config, room, task, message) {
+  assertTaskEligible(task, config, nowFn());
   need(parseMarker(message.content) === env.GITHUB_SHA, 'base_stale');
   const { tasks } = await room.read(`/threads/${config.room}/workroom?task_after=${task.seq - 1}`);
   const submissions = Array.isArray(tasks) && tasks.find(item => item?.id === task.id)?.submissions;
@@ -171,25 +323,79 @@ async function validate({ env, baseFiles }, config, room, task, message) {
   need(submission.review_status === 'approved' && submission.reviewed_by === config.reviewer, 'not_approved');
   const { base, files } = parseSubmission(submission.summary, baseFiles);
   need(base === env.GITHUB_SHA, 'base_mismatch');
-  return { base, files, id: submission.id, digest: sha256(JSON.stringify([submission.id, base, ordered(files)])) };
+  return { base, files, id: submission.id, digest: sha256(JSON.stringify([submission.id, base, ordered(files)])), task_id: task.id };
 }
 
+export { validate, assertTaskEligible, taskEligible };
+
 export async function check(ctx) {
-  return withRequest(ctx, ({ files, digest }) => ({ digest, payload: Buffer.from(JSON.stringify(files)).toString('base64') }));
+  need(typeof ctx.env.GITHUB_RUN_ID === 'string' && ctx.env.GITHUB_RUN_ID.length > 0, 'wrong_context');
+  return withRequest(ctx, async (request) => {
+    const payload = Buffer.from(JSON.stringify(request.files)).toString('base64');
+    const config = settings(ctx.env);
+    const testRef = await mintTestGrant(ctx.fetch, config, {
+      digest: request.digest, payload, env: ctx.env, authHeader: authHeader(ctx.env),
+      task_id: request.task_id, submission_id: request.id, base_sha: request.base,
+      bound_run_id: ctx.env.GITHUB_RUN_ID
+    });
+    return { digest: request.digest, testRef };
+  });
 }
 
 // ---- The test job: no credential, and its only result is pass or fail
 
+const ISOLATION_GUARD = pathToFileURL(fileURLToPath(new URL('./isolation-guard.mjs', import.meta.url))).href;
+
 function suite(dir, timeout) {
   const env = Object.fromEntries(['PATH', 'HOME', 'SystemRoot'].filter(name => process.env[name]).map(name => [name, process.env[name]]));
-  const child = spawnSync(process.execPath, ['--test', '--test-reporter=tap', `--test-timeout=${timeout}`, SPEC],
+  env.APC_ISOLATION_ROOT = dir;
+  const child = spawnSync(process.execPath, ['--import', ISOLATION_GUARD, '--test', '--test-reporter=tap', `--test-timeout=${timeout}`, SPEC],
     { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: timeout + 5000, killSignal: 'SIGKILL', maxBuffer: 4_000_000 });
   const end = /# tests (\d+)\n# suites \d+\n# pass (\d+)\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms [\d.]+\n*$/.exec((child.stdout ?? '').replaceAll('\r\n', '\n'));
   need(child.status === 0 && !child.error && end && end[1] === end[2], 'tests_failed');
   return Number(end[1]);
 }
 
-export function runTests({ dir, payload, timeout = 30_000 }) {
+function ensureStaging(env) {
+  const dir = env.APC_TEST_STAGING_DIR ?? mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), 'apc-test-'));
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  mkdirSync(join(dir, 'test'), { recursive: true });
+  return dir;
+}
+
+/** Single trusted test job: OIDC redeem (one-shot payload) then Docker/permission isolation (§2.2–2.3). */
+export async function testIsolated(ctx) {
+  contextOk(ctx.env);
+  need(typeof ctx.env.APC_TEST_REF === 'string' && ctx.env.APC_TEST_REF.length, 'payload_invalid');
+  need(typeof ctx.env.APC_DIGEST === 'string' && /^[0-9a-f]{64}$/.test(ctx.env.APC_DIGEST), 'payload_invalid');
+  need(typeof ctx.env.GITHUB_RUN_ID === 'string' && ctx.env.GITHUB_RUN_ID.length, 'wrong_context');
+  need(typeof hubUrl(ctx.env) === 'string', 'config_invalid');
+  need(!ctx.env.APC_TOKEN && !ctx.env.GH_TOKEN && !ctx.env.APC_CONFIG, 'config_invalid');
+  assertDockerBeforeHubRedeem(ctx.env);
+  const jwt = await githubOidcJwt(ctx.env);
+  const hub = hubUrl(ctx.env);
+  const payload = await redeemTestGrantOidc(ctx.fetch, hub, {
+    ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, env: ctx.env, oidcJwt: jwt
+  });
+  const dir = mkdtempSync(join(ctx.env.RUNNER_TEMP || tmpdir(), 'apc-test-run-'));
+  try {
+    mkdirSync(join(dir, 'src'), { recursive: true });
+    mkdirSync(join(dir, 'test'), { recursive: true });
+    const stdinBody = JSON.stringify({
+      digest: ctx.env.APC_DIGEST,
+      payload,
+      baseFiles: Buffer.from(JSON.stringify(ctx.baseFiles)).toString('base64')
+    });
+    const child = spawnIsolatedTest({ dir, payload: stdinBody, env: ctx.env, timeout: 60_000 });
+    needIsolation(child);
+    need(child.status === 0 && !child.error, 'tests_failed');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  return 'isolated_passed';
+}
+
+export function runTests({ dir, payload, timeout = 30_000 }) { // payload is base64 JSON of allowed files only
   let files;
   try { files = JSON.parse(Buffer.from(payload, 'base64').toString('utf8')); } catch { stop('payload_invalid'); }
   need(plain(files) && Object.keys(files).length && Object.entries(files).every(([path, content]) => PATHS.includes(path) && typeof content === 'string'), 'payload_invalid');
@@ -202,11 +408,10 @@ export function runTests({ dir, payload, timeout = 30_000 }) {
 
 export async function publish(ctx) {
   const result = await withRequest(ctx, async request => {
-    // First, and without a message: this may be a newer request that finished after check. The next run takes it.
     need(request.digest === ctx.env.APC_DIGEST, 'content_changed');
     need(ctx.env.APC_TEST_RESULT === 'success', 'tests_failed');
     return { link: `https://github.com/${REPO}/pull/${await draft(ctx, request)}` };
-  });
+  }, { manualPublish: true });
   need(result, 'nothing_to_publish');
   return 'published';
 }
@@ -260,10 +465,32 @@ export async function run(mode, ctx) {
       const result = await check(ctx);
       if (result) ctx.output(result);
       code = result ? 'ready' : 'nothing_to_publish';
-    } else if (mode === 'test') { runTests({ dir: ctx.dir, payload: ctx.env.APC_PAYLOAD }); code = 'tests_passed'; }
+    } else if (mode === 'test') {
+      code = await testIsolated(ctx);
+    } else if (mode === 'test-prep' || mode === 'test-run') {
+      stop('wrong_context');
+    } else if (mode === 'test-legacy') {
+      need(ctx.env.APC_ALLOW_LEGACY_TEST === '1', 'config_invalid');
+      const config = settings(ctx.env);
+      need(typeof ctx.env.APC_TEST_REF === 'string' && ctx.env.APC_TEST_REF.length && typeof ctx.env.APC_DIGEST === 'string' && /^[0-9a-f]{64}$/.test(ctx.env.APC_DIGEST), 'payload_invalid');
+      const payload = await redeemTestGrant(ctx.fetch, config, { ref: ctx.env.APC_TEST_REF, digest: ctx.env.APC_DIGEST, authHeader: authHeader(ctx.env) });
+      runTests({ dir: ctx.dir, payload });
+      code = 'tests_passed';
+    }
     else if (mode === 'publish') code = await publish(ctx);
-    else stop('internal_error');
-  } catch (error) { status = 1; code = error instanceof Stop ? error.code : 'internal_error'; }
+    else if (mode === 'schedule-probe') {
+      const config = settings(ctx.env);
+      const state = ledgerActive(ctx.env) ? await loadScheduledState(ctx, config) : emptyState();
+      const gate = gateSchedule(state, ctx.env, ctx.now());
+      code = gate.code ?? 'schedule_idle';
+      if (ledgerActive(ctx.env)) await persistState(ctx, config, state);
+    } else stop('internal_error');
+  } catch (error) {
+    const fromHub = error?.code && Object.hasOwn(REASONS, error.code);
+    code = error instanceof Stop ? error.code : fromHub ? error.code : 'internal_error';
+    const scheduled = (scheduleAttempt(ctx.env) ?? 0) > 0;
+    status = scheduled && SCHEDULE_OK_EXIT.has(code) ? 0 : 1;
+  }
   ctx.log(`apc-publish: ${Object.hasOwn(REASONS, code) || STATES.includes(code) ? code : 'internal_error'}`);
   return status;
 }
@@ -273,6 +500,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   process.exitCode = await run(process.argv[2], {
     dir, fetch, env: process.env, now: Date.now, log: line => console.log(line),
     baseFiles: Object.fromEntries(PATHS.map(path => [path, readFileSync(join(dir, path), 'utf8')])),
-    output: ({ digest, payload }) => appendFileSync(process.env.GITHUB_OUTPUT, `digest=${digest}\npayload=${payload}\n`)
+    output: out => {
+      if (!process.env.GITHUB_OUTPUT) return;
+      if (out.digest) appendFileSync(process.env.GITHUB_OUTPUT, `digest=${out.digest}\ntest_ref=${out.testRef}\n`);
+      if (out.stagingDir) appendFileSync(process.env.GITHUB_OUTPUT, `staging_dir=${out.stagingDir}\n`);
+    }
   });
 }

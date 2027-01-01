@@ -1,10 +1,12 @@
 // Synthetic identities and in-memory stand-ins for the room server and the GitHub API.
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { emptyState } from '../night.mjs';
 
 export const BASE = 'a'.repeat(40);
 export const BASE_TREE = '7'.repeat(40);
 export const REPO = 'digdagdac/agentpeerchat-pr-sandbox';
 export const REPO_ID = 1512495837;
+export const GITHUB_RUN_ID = '42';
 export const HUB_TOKEN = 'marker-hub-credential-0001';
 export const GITHUB_TOKEN = 'marker-github-credential-0002';
 export const config = { url: 'https://hub.test', room: 'thr_room', owner: 'hum_owner', author: 'agt_author', reviewer: 'agt_reviewer' };
@@ -48,9 +50,10 @@ export const requestText = (base = BASE) => `@Grok bot Duet, please do this work
 
 const reply = (status, data) => new Response(data === undefined ? null : JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
 
-export function mockHub({ summary = answer(), task = {}, submission = {}, message = {}, tasks } = {}) {
+export function mockHub({ summary = answer(), task = {}, submission = {}, message = {}, tasks, ledgerState = emptyState(1), ledgerRaw = null } = {}) {
   const hub = {
-    log: [], posts: new Map(), lose: null, override: null, me: { id: 'agt_publisher', kind: 'agent', can_invite_agents: 0, can_help_owner_login: 0 },
+    log: [], posts: new Map(), testGrants: new Map(), ledgerState, ledgerRaw,
+    lose: null, override: null, me: { id: 'agt_publisher', kind: 'agent', can_invite_agents: 0, can_help_owner_login: 0 },
     task: {
       id: 'tsk_one', seq: 7, room_id: config.room, kind: 'grok-duet-auto', status: 'done', guarded: 1, attempt: 1,
       assignee_id: config.author, reviewer_id: config.reviewer, active_submission_id: 'sub_one', source_message_id: 'msg_one',
@@ -65,14 +68,90 @@ export function mockHub({ summary = answer(), task = {}, submission = {}, messag
     const body = init.body ? JSON.parse(init.body) : undefined;
     hub.log.push({ method, path: pathname, headers: init.headers, body });
     if (origin !== config.url || init.redirect !== 'error') throw Error('unexpected target or redirect mode');
-    if (init.headers.Authorization !== `Bearer ${HUB_TOKEN}`) return reply(401, { error: { code: 'unauthorized' } });
     const forced = hub.override?.(method, pathname);
     if (forced) return forced;
+    const authHeader = init.headers.Authorization ?? init.headers.authorization ?? '';
+    const publisherRoute = pathname.startsWith('/api/v1/publisher/');
+    if (!publisherRoute && authHeader !== `Bearer ${HUB_TOKEN}`) return reply(401, { error: { code: 'unauthorized' } });
     if (pathname === '/api/v1/me') return reply(200, { principal: hub.me });
+    if (pathname === '/api/v1/publisher/night/state' && method === 'GET') {
+      if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
+      if (hub.ledgerRaw !== null) return new Response(hub.ledgerRaw, { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(`${JSON.stringify(hub.ledgerState)}\n`, {
+        status: 200, headers: { 'content-type': 'application/json', 'X-State-Version': String(hub.ledgerState._stateVersion ?? 0) }
+      });
+    }
+    if (pathname === '/api/v1/publisher/night/state' && method === 'PUT') {
+      if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
+      const ifMatch = init.headers['If-Match'] ?? init.headers['if-match'];
+      if (ifMatch === undefined || !/^\d+$/.test(String(ifMatch))) return reply(412, { error: { code: 'state_unavailable' } });
+      const expected = Number(ifMatch);
+      const current = hub.ledgerState._stateVersion ?? 0;
+      if (expected !== current) return reply(409, { error: { code: 'state_unavailable' } });
+      hub.ledgerState = JSON.parse(init.body);
+      hub.ledgerState._stateVersion = current + 1;
+      hub.ledgerState._hubLedger = true;
+      return new Response(null, { status: 204, headers: { 'X-State-Version': String(hub.ledgerState._stateVersion) } });
+    }
+    if (pathname === '/api/v1/publisher/night/caps' && method === 'GET') {
+      if (!hub.ledgerState?.night) return reply(404, { error: { code: 'not_found' } });
+      return reply(200, {
+        schedule_active: true,
+        published: hub.ledgerState.published ?? 0,
+        attempts: hub.ledgerState.attempts ?? 0,
+        recoveries: hub.ledgerState.recoveries ?? 0,
+        manual_publish_allowed: false
+      });
+    }
+    if (pathname === '/api/v1/publisher/night/permit/reserve' && method === 'POST') {
+      if ((hub.ledgerState.published ?? 0) >= 3) return reply(409, { error: { code: 'state_unavailable' } });
+      hub.ledgerState.published = (hub.ledgerState.published ?? 0) + 1;
+      return reply(200, { permit_id: 'pat_mock', published: hub.ledgerState.published, state_version: 1 });
+    }
+    if (pathname.match(/^\/api\/v1\/publisher\/night\/permit\/(confirm|uncertain)$/) && method === 'POST') {
+      return reply(200, { permit_id: body?.permit_id ?? 'pat_mock', status: pathname.endsWith('confirm') ? 'confirmed' : 'uncertain' });
+    }
+    if (pathname === '/api/v1/publisher/test-grants' && method === 'POST') {
+      if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
+      if (!body?.task_id || !body?.submission_id || !body?.base_sha || !body?.bound_run_id) {
+        return reply(400, { error: { code: 'invalid_field' } });
+      }
+      const ref = randomBytes(16).toString('hex');
+      hub.testGrants.set(ref, { ...body, used: false, oidcVerified: false, oidcRunId: null, runClaimed: false });
+      return reply(201, { ref });
+    }
+    if (pathname.match(/^\/api\/v1\/publisher\/test-grants\/[^/]+\/redeem$/) && method === 'POST') {
+      const ref = pathname.split('/').at(-2);
+      const grant = hub.testGrants.get(ref);
+      const auth = init.headers?.Authorization ?? init.headers?.authorization ?? '';
+      if (!auth.startsWith('Bearer ') || auth.includes(HUB_TOKEN)) return reply(403, { error: { code: 'hub_denied' } });
+      if (!grant || grant.used || grant.oidcVerified) return reply(grant ? 410 : 404);
+      if (body?.digest !== grant.digest) return reply(409);
+      grant.oidcVerified = true;
+      grant.oidcRunId = 'stub-run';
+      grant.runClaimed = true;
+      grant.used = true;
+      return reply(200, { digest: grant.digest, payload: grant.payload });
+    }
+    if (pathname.match(/^\/api\/v1\/publisher\/test-grants\/[^/]+\/claim-run$/) && method === 'POST') {
+      return reply(410, { error: { code: 'gone' } });
+    }
+    if (pathname.startsWith('/api/v1/publisher/test-grants/') && method === 'GET') {
+      if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
+      const ref = pathname.split('/').pop();
+      const grant = hub.testGrants.get(ref);
+      if (!grant || grant.used || grant.oidcVerified) return reply(grant ? 410 : 404);
+      grant.used = true;
+      return reply(200, { digest: grant.digest, payload: grant.payload });
+    }
     if (pathname === `/api/v1/threads/${config.room}/tasks`) return reply(200, { items: tasks?.map(t => ({ ...hub.task, ...t })) ?? [hub.task] });
     if (pathname === `/api/v1/threads/${config.room}/workroom`) {
-      if (searchParams.get('task_after') !== String(hub.task.seq - 1)) return reply(200, { tasks: [] });
-      return reply(200, { tasks: [{ ...hub.task, submissions: [{ ...hub.submission, id: 'sub_old', attempt: 0, review_status: 'changes_requested' }, hub.submission] }] });
+      const lead = { principal_id: 'agt_lead', delegated_policy: { remaining: 1 } };
+      if (searchParams.get('task_after') !== String(hub.task.seq - 1)) return reply(200, { tasks: [], lead });
+      return reply(200, {
+        tasks: [{ ...hub.task, submissions: [{ ...hub.submission, id: 'sub_old', attempt: 0, review_status: 'changes_requested' }, hub.submission] }],
+        lead
+      });
     }
     if (pathname.startsWith('/api/v1/messages/') && method === 'GET') return reply(200, { message: { ...hub.message, id: pathname.split('/').at(-1) } });
     if (pathname === '/api/v1/messages' && method === 'POST') {

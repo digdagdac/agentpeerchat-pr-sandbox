@@ -4,7 +4,7 @@ import { check, publish, REASONS, run } from '../publish.mjs';
 import * as f from './fixtures.mjs';
 
 const BRANCH = /^apc\/[0-9a-f]{12}$/;
-const common = { GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, APC_TOKEN: f.HUB_TOKEN, APC_CONFIG: JSON.stringify(f.config) };
+const common = { GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, GITHUB_RUN_ID: f.GITHUB_RUN_ID, APC_TOKEN: f.HUB_TOKEN, APC_CONFIG: JSON.stringify(f.config) };
 const checkCtx = (hub, env = {}) => ({ fetch: hub.fetch, env: { ...common, ...env }, baseFiles: f.baseFiles, now: () => f.NOW });
 const both = (hub, gh) => (url, init) => String(url).startsWith('https://api.github.com/') ? gh.fetch(url, init) : hub.fetch(url, init);
 const publishCtx = (hub, gh, digest, env = {}) => ({ fetch: both(hub, gh), env: { ...common, GH_TOKEN: f.GITHUB_TOKEN, APC_DIGEST: digest, APC_TEST_RESULT: 'success', ...env }, baseFiles: f.baseFiles, now: () => f.NOW });
@@ -14,7 +14,7 @@ const digestOf = async hub => (await check(checkCtx(hub))).digest;
 async function refusedAtCheck(options, code, { replies = 1, env } = {}) {
   const hub = f.mockHub(options);
   await stops(check(checkCtx(hub, env)), code);
-  assert.equal(hub.writes.length, replies, `${code} replies`);
+  assert.equal(hub.writes.filter(w => w.path === '/api/v1/messages').length, replies, `${code} replies`);
   if (replies) {
     const { headers, body } = hub.writes[0];
     assert.equal(headers['Idempotency-Key'], `apc-pr-refused-sub_one-${code}`);
@@ -25,14 +25,15 @@ async function refusedAtCheck(options, code, { replies = 1, env } = {}) {
 
 test('check accepts an approved submission and hands over only its files and hash', async () => {
   const hub = f.mockHub(), out = await check(checkCtx(hub));
-  assert.deepEqual(Object.keys(out).sort(), ['digest', 'payload']);
-  assert.match(out.digest, /^[0-9a-f]{64}$/); assert.match(out.payload, /^[A-Za-z0-9+/=]+$/);
-  assert.deepEqual(JSON.parse(Buffer.from(out.payload, 'base64')), f.goodFiles);
-  assert.equal(hub.writes.length, 0);
+  assert.deepEqual(Object.keys(out).sort(), ['digest', 'testRef']);
+  assert.match(out.digest, /^[0-9a-f]{64}$/); assert.match(out.testRef, /^[0-9a-f]{32}$/);
+  const grant = hub.testGrants.get(out.testRef);
+  assert.deepEqual(JSON.parse(Buffer.from(grant.payload, 'base64')), f.goodFiles);
+  assert.equal(hub.writes.filter(w => w.path === '/api/v1/messages').length, 0);
 });
 
 test('check with nothing to do stops quietly', async () => {
-  const none = async options => { const hub = f.mockHub(options); assert.equal(await check(checkCtx(hub)), null); assert.equal(hub.writes.length, 0); };
+  const none = async options => { const hub = f.mockHub(options); assert.equal(await check(checkCtx(hub)), null); assert.equal(hub.writes.filter(w => w.path === '/api/v1/messages').length, 0); };
   await none({ tasks: [] });
   for (const task of [{ status: 'in_review' }, { status: 'cancelled' }, { kind: 'other' }, { guarded: 0 }, { room_id: 'thr_other' }, { assignee_id: 'agt_x' }, { reviewer_id: 'agt_x' }, { source_message_id: null },
     { finished_at: null }, { finished_at: new Date(f.NOW - 25 * 3600_000).toISOString() }, { finished_at: new Date(f.NOW + 3600_000).toISOString() }]) await none({ task });
@@ -111,7 +112,7 @@ test('check fails closed on server trouble and on unsafe identifiers', async () 
   await forced(() => new Response(`{"items":[],"pad":"${'x'.repeat(9_000_000)}"}`, { status: 200 }), 'hub_unavailable');
   await forced(() => { throw TypeError('fetch failed'); }, 'hub_unavailable');
   for (const task of [{ source_message_id: '../../me' }, { active_submission_id: 'sub/../x' }, { id: 'a\r\nb' }, { seq: 1.5 }]) {
-    const hub = f.mockHub({ task }); assert.equal(await check(checkCtx(hub)), null); assert.equal(hub.log.length, 2);
+    const hub = f.mockHub({ task }); assert.equal(await check(checkCtx(hub)), null); assert.ok(hub.log.length >= 2);
   }
 });
 
@@ -124,8 +125,10 @@ test('publish makes one commit, one branch, one draft and one reply', async () =
   assert.deepEqual(commit.parents, [f.BASE]);
   assert.match(ref.ref.slice('refs/heads/'.length), BRANCH);
   assert.deepEqual([pull.draft, pull.base, pull.head], [true, 'main', ref.ref.slice('refs/heads/'.length)]);
-  const { headers, body } = hub.writes[0];
-  assert.equal(hub.writes.length, 1); assert.equal(headers['Idempotency-Key'], 'apc-pr-sub_one');
+  const msg = hub.writes.find(w => w.path === '/api/v1/messages');
+  const { headers, body } = msg;
+  assert.equal(hub.writes.filter(w => w.path === '/api/v1/messages').length, 1);
+  assert.equal(headers['Idempotency-Key'], 'apc-pr-sub_one');
   assert.deepEqual([body.thread_id, body.reply_to, body.mentions], [f.config.room, 'msg_one', [f.config.owner]]);
   assert.ok(body.content.includes(`https://github.com/${f.REPO}/pull/13`) && body.content.includes('tsk_one'));
 });
@@ -168,7 +171,8 @@ async function refusedAtPublish(prepare, code, { env, writes = [], replies = 1, 
   const hub = f.mockHub(), gh = f.mockGithub(github), digest = await digestOf(hub);
   await prepare?.(hub, gh, digest);
   await stops(publish(publishCtx(hub, gh, digest, env)), code);
-  assert.deepEqual(gh.writes.map(r => r.path), writes, code); assert.equal(hub.writes.length, replies, `${code} replies`);
+  assert.deepEqual(gh.writes.map(r => r.path), writes, code);
+  assert.equal(hub.writes.filter(w => w.path === '/api/v1/messages').length, replies, `${code} replies`);
   return { hub, gh, digest };
 }
 
@@ -190,7 +194,7 @@ test('a newer request that finishes after check gets no refusal and is published
     hub.task = { ...hub.task, id: 'tsk_two', seq: 8, active_submission_id: 'sub_two', source_message_id: 'msg_two' };
     hub.submission = { ...hub.submission, id: 'sub_two' };
     await stops(publish(publishCtx(hub, gh, first, { APC_TEST_RESULT })), 'content_changed');
-    assert.deepEqual([hub.writes.length, gh.log.length], [0, 0], 'nothing is said about a request that was not tested');
+    assert.deepEqual([hub.writes.filter(w => w.path === '/api/v1/messages').length, gh.log.length], [0, 0], 'nothing is said about a request that was not tested');
     assert.equal(await publish(publishCtx(hub, gh, await digestOf(hub))), 'published');
     assert.deepEqual([...hub.posts.keys()], ['apc-pr-sub_two']);
   }

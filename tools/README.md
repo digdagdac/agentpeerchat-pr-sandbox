@@ -57,13 +57,30 @@ branch, draft and message. A closed draft is not reopened. If `main` moved, post
 
     node --test "tools/test/*.test.mjs"
 
-`hub.test.mjs` runs the real server and needs `APC_SOURCE=<AgentPeerChat checkout with node_modules>`. Without it those tests are skipped.
+`hub.test.mjs` runs the real server and needs `APC_SOURCE=<AgentPeerChat checkout with node_modules>`. Without it those tests are skipped. For a full run with zero skips, point at AgentPeerChat `63cbf1c` with dependencies installed (for example the `apc157-auto-assign-guards` worktree used in item 164 hub verification).
 
-## Scheduled runs
+## Scheduled runs (night, default off)
 
-Not enabled. To enable them later, add these lines under `on:` and change the first test in `tools/test/workflow.test.mjs`:
+The workflow lists a UTC cron for the KST window 22:07–05:47 every 20 minutes. Scheduled jobs stay idle until the repository variable `APC_SCHEDULE_ENABLED` is `true`. Manual `workflow_dispatch` keeps the original behaviour (newest approved request only, no state file).
 
-    schedule:
-      - cron: '*/30 * * * *'
+Night limits per calendar night (KST): 24 attempts, at most 3 new publications, 6 read-only recoveries. Scheduled state lives in the hub publisher ledger (`tools/ledger.mjs`; see `night-publish-state-transport-contract.md`), not Actions cache or a repo file.
+
+Submitted files reach the test step through a hub one-shot grant (`test_ref` + `digest`); the workflow does not pass base64 payload in job outputs or env.
+
+### Local simulation (schedule attempt 1)
+
+    set APC_SCHEDULE_ATTEMPT=1
+    set APC_SCHEDULE_ENABLED=true
+    node tools/publish.mjs schedule-probe
+    node --test tools/test/*.test.mjs
+
+`schedule-probe` prints a single code (`schedule_outside_window` when run outside the window, `schedule_idle` when disabled).
+
+### Enable in GitHub (ops, not done in this repo change)
+
+1. Set repository variable `APC_SCHEDULE_ENABLED` to `true`.
+2. Confirm `apc-publish` workflow is enabled; do not merge draft PRs automatically.
+3. Watch the first scheduled run for `schedule_idle` or `ready`, never secrets in logs.
+4. Rollback: set `APC_SCHEDULE_ENABLED` to `false`, disable the workflow, disable the publisher agent (revokes the room key). Night cache keys expire; no ruleset changes.
 
 To stop everything, disable the workflow and then disable the publisher agent, which revokes the room key.

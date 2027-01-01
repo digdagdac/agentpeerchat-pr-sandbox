@@ -1,0 +1,38 @@
+# Synthetic operational soak (OIDC JWKS + Docker). Dispatch only; no secrets, vars, or operational hub.
+name: APC synthetic OIDC Docker soak
+
+on:
+  workflow_dispatch:
+permissions: {}
+
+concurrency:
+  group: apc-synthetic-soak
+  cancel-in-progress: false
+
+jobs:
+  soak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+    steps:
+      - name: Checkout tools
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            tools/soak
+            src
+            test
+          sparse-checkout-cone-mode: false
+      - name: Docker engine probe
+        run: |
+          docker version
+          docker pull node:20-bookworm-slim@sha256:3d0f05455dea2c82e2f76e7e2543964c30f6b7d673fc1a83286736d44fe4c41c
+      - name: Synthetic OIDC and Docker soak
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_ACTIONS: 'true'
+          APC_OIDC_AUDIENCE: apc-publisher-test
+          APC_SOAK_DIAG: '1'
+        run: node tools/soak/run.mjs

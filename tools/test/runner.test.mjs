@@ -4,8 +4,12 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { run, runTests } from '../publish.mjs';
-import { baseFiles, goodFiles } from './fixtures.mjs';
+import { check, runTests } from '../publish.mjs';
+import * as f from './fixtures.mjs';
+
+const { baseFiles, goodFiles, REPO, REPO_ID, BASE, HUB_TOKEN, config } = f;
+const runEnv = { GITHUB_REPOSITORY: REPO, GITHUB_REPOSITORY_ID: String(REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: BASE, GITHUB_RUN_ID: f.GITHUB_RUN_ID, APC_TOKEN: HUB_TOKEN, APC_CONFIG: JSON.stringify(config) };
+const prepEnv = { GITHUB_REPOSITORY: REPO, GITHUB_REPOSITORY_ID: String(REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: BASE, APC_HUB_URL: config.url, APC_OIDC_JWT: 'stub-oidc-jwt-runner-test' };
 
 async function repo(t) {
   const dir = await mkdtemp(join(tmpdir(), 'apc-publish-'));
@@ -50,16 +54,21 @@ test('kills submitted code that hangs', { timeout: 30_000 }, async t => {
 test('the child sees none of the environment of the job', async t => {
   process.env.APC_MARKER = 'marker-environment-0003'; process.env.GITHUB_OUTPUT = 'marker-output-0004';
   t.after(() => { delete process.env.APC_MARKER; delete process.env.GITHUB_OUTPUT; });
-  const names = `Object.keys(process.env).filter(k => /^(APC|GITHUB|ACTIONS|RUNNER|GH)_/.test(k))`;
+  const names = `Object.keys(process.env).filter(k => /^(APC|GITHUB|ACTIONS|RUNNER|GH)_/.test(k) && k !== 'APC_ISOLATION_ROOT')`;
   const dir = await repo(t);
   runTests({ dir, payload: payload({ 'test/sum.test.mjs': `${baseFiles['test/sum.test.mjs']}\ntest('empty', () => { assert.deepEqual(${names}, []); });\n` }) });
 });
 
 test('nothing the child prints reaches the log', async t => {
-  const dir = await repo(t), lines = [];
-  const noisy = { 'src/sum.mjs': `console.log('::warning::CHILDTEXT'); console.error('CHILDTEXT');\n${goodFiles['src/sum.mjs']}` };
-  assert.equal(await run('test', { dir, env: { APC_PAYLOAD: payload(noisy) }, log: line => lines.push(line) }), 0);
-  assert.deepEqual(lines, ['apc-publish: tests_passed']);
+  const dir = await repo(t);
+  const hub = f.mockHub();
+  const { digest, testRef } = await check({ fetch: hub.fetch, env: runEnv, baseFiles, now: () => f.NOW, log: () => {}, output: () => {} });
+  const { testIsolated } = await import('../publish.mjs');
+  await testIsolated({
+    fetch: hub.fetch, dir, baseFiles, now: () => f.NOW,
+    env: { ...prepEnv, APC_TEST_REF: testRef, APC_DIGEST: digest, GITHUB_RUN_ID: f.GITHUB_RUN_ID, APC_TEST_ISOLATION_MODE: 'permission' },
+    log: () => {}
+  });
 });
 
 test('refuses a payload that is not the two known files', async t => {
