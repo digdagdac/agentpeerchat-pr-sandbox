@@ -41,7 +41,7 @@ jobs:
       - name: Docker engine probe
         run: |
           docker version
-          docker pull node@sha256:658d0f63e501824371ea8835082f7d93b4d85efe3e049ab690ab4ae0904db12f
+          docker pull node:20-bookworm-slim@sha256:658d0f63e501824371ea8835082f7d93b4d85efe3e049ab690ab4ae0904db12f
       - name: Optional synthetic grant mint
         id: mint
         continue-on-error: true
