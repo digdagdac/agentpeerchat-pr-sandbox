@@ -7,7 +7,7 @@ import * as f from './fixtures.mjs';
 
 const KST_IN = Date.parse('2026-12-31T14:00:00.000Z');
 const SCHEDULE = { APC_SCHEDULE_ATTEMPT: '1', APC_SCHEDULE_ENABLED: 'true', APC_SCHEDULE_PHASE: 'check' };
-const common = { GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, APC_TOKEN: f.HUB_TOKEN, APC_CONFIG: JSON.stringify(f.config) };
+const common = { GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, GITHUB_RUN_ID: f.GITHUB_RUN_ID, APC_TOKEN: f.HUB_TOKEN, APC_CONFIG: JSON.stringify(f.config) };
 
 test('ADV_B2_ROLLSTATE_GRAFT: PR14 graft row survives rollState', () => {
   const state = emptyState(1);

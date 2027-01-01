@@ -4,7 +4,7 @@ import { check, publish, REASONS, run } from '../publish.mjs';
 import * as f from './fixtures.mjs';
 
 const BRANCH = /^apc\/[0-9a-f]{12}$/;
-const common = { GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, APC_TOKEN: f.HUB_TOKEN, APC_CONFIG: JSON.stringify(f.config) };
+const common = { GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, GITHUB_RUN_ID: f.GITHUB_RUN_ID, APC_TOKEN: f.HUB_TOKEN, APC_CONFIG: JSON.stringify(f.config) };
 const checkCtx = (hub, env = {}) => ({ fetch: hub.fetch, env: { ...common, ...env }, baseFiles: f.baseFiles, now: () => f.NOW });
 const both = (hub, gh) => (url, init) => String(url).startsWith('https://api.github.com/') ? gh.fetch(url, init) : hub.fetch(url, init);
 const publishCtx = (hub, gh, digest, env = {}) => ({ fetch: both(hub, gh), env: { ...common, GH_TOKEN: f.GITHUB_TOKEN, APC_DIGEST: digest, APC_TEST_RESULT: 'success', ...env }, baseFiles: f.baseFiles, now: () => f.NOW });

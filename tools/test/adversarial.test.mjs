@@ -15,7 +15,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const yml = readFileSync(join(root, '.github/workflows/apc-publish.yml'), 'utf8');
 const SCHEDULE_ENV = { APC_SCHEDULE_ATTEMPT: '1', APC_SCHEDULE_ENABLED: 'true', APC_SCHEDULE_PHASE: 'check' };
 const KST_IN = Date.parse('2026-12-31T14:00:00.000Z');
-const common = { GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, APC_TOKEN: f.HUB_TOKEN, APC_CONFIG: JSON.stringify(f.config) };
+const common = { GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, GITHUB_RUN_ID: f.GITHUB_RUN_ID, APC_TOKEN: f.HUB_TOKEN, APC_CONFIG: JSON.stringify(f.config) };
 
 test('B_CACHE_COLLISION: no actions/cache night state in workflow', () => {
   assert.doesNotMatch(yml, /actions\/cache/);

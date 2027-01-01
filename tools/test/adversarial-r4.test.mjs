@@ -10,11 +10,11 @@ import * as f from './fixtures.mjs';
 
 const yml = readFileSync(new URL('../../.github/workflows/apc-publish.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const common = {
-  GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE,
+  GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, GITHUB_RUN_ID: f.GITHUB_RUN_ID,
   APC_TOKEN: f.HUB_TOKEN, APC_CONFIG: JSON.stringify(f.config)
 };
 const prepEnv = {
-  GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE,
+  GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, GITHUB_RUN_ID: f.GITHUB_RUN_ID,
   APC_HUB_URL: f.config.url, APC_OIDC_JWT: 'stub-oidc-r4'
 };
 
@@ -62,7 +62,10 @@ test('host read', () => readFileSync('${hostFile}'));
   const mint = await hub.fetch(`${f.config.url}/api/v1/publisher/test-grants`, {
     method: 'POST', redirect: 'error',
     headers: { Authorization: `Bearer ${f.HUB_TOKEN}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ repository_id: String(f.REPO_ID), digest, payload })
+    body: JSON.stringify({
+      repository_id: String(f.REPO_ID), digest, payload,
+      task_id: 'tsk_one', submission_id: 'sub_one', base_sha: f.BASE, bound_run_id: '99'
+    })
   });
   assert.equal(mint.status, 201);
   const { ref } = await mint.json();
@@ -87,7 +90,10 @@ test('net', async () => fetch('http://127.0.0.1:9/exfil'));
   const mint = await hub.fetch(`${f.config.url}/api/v1/publisher/test-grants`, {
     method: 'POST', redirect: 'error',
     headers: { Authorization: `Bearer ${f.HUB_TOKEN}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ repository_id: String(f.REPO_ID), digest, payload })
+    body: JSON.stringify({
+      repository_id: String(f.REPO_ID), digest, payload,
+      task_id: 'tsk_one', submission_id: 'sub_one', base_sha: f.BASE, bound_run_id: '98'
+    })
   });
   const { ref } = await mint.json();
   await assert.rejects(

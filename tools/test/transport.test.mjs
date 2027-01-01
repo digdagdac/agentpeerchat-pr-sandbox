@@ -11,11 +11,11 @@ import { check, run, testIsolated } from '../publish.mjs';
 import * as f from './fixtures.mjs';
 
 const common = {
-  GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE,
+  GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, GITHUB_RUN_ID: f.GITHUB_RUN_ID,
   APC_CONFIG: JSON.stringify(f.config), APC_TOKEN: f.HUB_TOKEN
 };
 const prepOnly = {
-  GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE,
+  GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, GITHUB_RUN_ID: f.GITHUB_RUN_ID,
   APC_HUB_URL: f.config.url, APC_OIDC_JWT: 'stub-oidc-jwt-test-0001'
 };
 const hubCtx = { fetch: null, env: prepOnly, baseFiles: f.baseFiles, now: () => f.NOW, log: () => {}, output: () => {} };

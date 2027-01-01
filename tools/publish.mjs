@@ -329,6 +329,7 @@ async function validate({ env, baseFiles, now: nowFn }, config, room, task, mess
 export { validate, assertTaskEligible, taskEligible };
 
 export async function check(ctx) {
+  need(typeof ctx.env.GITHUB_RUN_ID === 'string' && ctx.env.GITHUB_RUN_ID.length > 0, 'wrong_context');
   return withRequest(ctx, async (request) => {
     const payload = Buffer.from(JSON.stringify(request.files)).toString('base64');
     const config = settings(ctx.env);

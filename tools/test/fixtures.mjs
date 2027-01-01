@@ -6,6 +6,7 @@ export const BASE = 'a'.repeat(40);
 export const BASE_TREE = '7'.repeat(40);
 export const REPO = 'digdagdac/agentpeerchat-pr-sandbox';
 export const REPO_ID = 1512495837;
+export const GITHUB_RUN_ID = '42';
 export const HUB_TOKEN = 'marker-hub-credential-0001';
 export const GITHUB_TOKEN = 'marker-github-credential-0002';
 export const config = { url: 'https://hub.test', room: 'thr_room', owner: 'hum_owner', author: 'agt_author', reviewer: 'agt_reviewer' };
@@ -112,6 +113,9 @@ export function mockHub({ summary = answer(), task = {}, submission = {}, messag
     }
     if (pathname === '/api/v1/publisher/test-grants' && method === 'POST') {
       if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
+      if (!body?.task_id || !body?.submission_id || !body?.base_sha || !body?.bound_run_id) {
+        return reply(400, { error: { code: 'invalid_field' } });
+      }
       const ref = randomBytes(16).toString('hex');
       hub.testGrants.set(ref, { ...body, used: false, oidcVerified: false, oidcRunId: null, runClaimed: false });
       return reply(201, { ref });

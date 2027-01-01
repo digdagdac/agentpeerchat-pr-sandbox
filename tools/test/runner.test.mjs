@@ -8,7 +8,7 @@ import { check, runTests } from '../publish.mjs';
 import * as f from './fixtures.mjs';
 
 const { baseFiles, goodFiles, REPO, REPO_ID, BASE, HUB_TOKEN, config } = f;
-const runEnv = { GITHUB_REPOSITORY: REPO, GITHUB_REPOSITORY_ID: String(REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: BASE, APC_TOKEN: HUB_TOKEN, APC_CONFIG: JSON.stringify(config) };
+const runEnv = { GITHUB_REPOSITORY: REPO, GITHUB_REPOSITORY_ID: String(REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: BASE, GITHUB_RUN_ID: f.GITHUB_RUN_ID, APC_TOKEN: HUB_TOKEN, APC_CONFIG: JSON.stringify(config) };
 const prepEnv = { GITHUB_REPOSITORY: REPO, GITHUB_REPOSITORY_ID: String(REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: BASE, APC_HUB_URL: config.url, APC_OIDC_JWT: 'stub-oidc-jwt-runner-test' };
 
 async function repo(t) {
@@ -66,7 +66,7 @@ test('nothing the child prints reaches the log', async t => {
   const { testIsolated } = await import('../publish.mjs');
   await testIsolated({
     fetch: hub.fetch, dir, baseFiles, now: () => f.NOW,
-    env: { ...prepEnv, APC_TEST_REF: testRef, APC_DIGEST: digest, GITHUB_RUN_ID: 'stub-run', APC_TEST_ISOLATION_MODE: 'permission' },
+    env: { ...prepEnv, APC_TEST_REF: testRef, APC_DIGEST: digest, GITHUB_RUN_ID: f.GITHUB_RUN_ID, APC_TEST_ISOLATION_MODE: 'permission' },
     log: () => {}
   });
 });

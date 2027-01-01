@@ -13,7 +13,7 @@ import * as f from './fixtures.mjs';
 
 const yml = readFileSync(new URL('../../.github/workflows/apc-publish.yml', import.meta.url), 'utf8');
 const common = {
-  GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE,
+  GITHUB_REPOSITORY: f.REPO, GITHUB_REPOSITORY_ID: String(f.REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: f.BASE, GITHUB_RUN_ID: f.GITHUB_RUN_ID,
   APC_TOKEN: f.HUB_TOKEN, APC_CONFIG: JSON.stringify(f.config)
 };
 

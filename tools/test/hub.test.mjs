@@ -9,7 +9,7 @@ import { after, before, test } from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { loadLedgerState, mintTestGrant, redeemTestGrant, redeemTestGrantOidc } from '../ledger.mjs';
 import { check, publish } from '../publish.mjs';
-import { answer, BASE, baseFiles, GITHUB_TOKEN, mockGithub, REPO, REPO_ID, requestText } from './fixtures.mjs';
+import { answer, BASE, baseFiles, GITHUB_RUN_ID, GITHUB_TOKEN, mockGithub, REPO, REPO_ID, requestText } from './fixtures.mjs';
 
 const source = process.env.APC_SOURCE && resolve(process.env.APC_SOURCE), options = { skip: source ? false : 'APC_SOURCE is not set' };
 const KIND = 'grok-duet-auto', HUB = 'https://hub.test';
@@ -96,7 +96,7 @@ async function approved(thread, summary, decision = 'approve') {
 const contextFor = (thread, github, env = {}) => ({
   fetch: (url, init) => String(url).startsWith(HUB) ? fetch(base + String(url).slice(HUB.length), init) : github.fetch(url, init),
   baseFiles, now: Date.now,
-  env: { GITHUB_REPOSITORY: REPO, GITHUB_REPOSITORY_ID: String(REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: BASE, GH_TOKEN: GITHUB_TOKEN, APC_TOKEN: keys.publisher, APC_TEST_RESULT: 'success',
+  env: { GITHUB_REPOSITORY: REPO, GITHUB_REPOSITORY_ID: String(REPO_ID), GITHUB_REF: 'refs/heads/main', GITHUB_SHA: BASE, GITHUB_RUN_ID, GH_TOKEN: GITHUB_TOKEN, APC_TOKEN: keys.publisher, APC_TEST_RESULT: 'success',
     APC_CONFIG: JSON.stringify({ url: HUB, room: thread, owner: ids.owner, author: ids.worker, reviewer: ids.lead }), ...env }
 });
 const claimInvitation = code => call('/pairings/request', { actor: null, method: 'POST', body: { code, token_hash: 'a'.repeat(64) } });
@@ -214,13 +214,22 @@ test('publisher D1 ledger matches tools/ledger.mjs against real hub routes', opt
     }
   }));
   ok(await call('/publisher/policy/schedule', { method: 'PATCH', body: { github_repository_id: repoKey, schedule_active: true } }));
+  const taskId = 'tsk_hub_ledger', subId = 'sub_hub_ledger';
+  const ts = new Date().toISOString(), finished = new Date(Date.now() - 3_600_000).toISOString();
+  await db.prepare(`INSERT INTO tasks (id, room_id, creator_id, assignee_id, reviewer_id, title, description, status, kind, guarded, attempt, active_submission_id, finished_at, created_at, updated_at, depends_on)
+    VALUES (?, ?, ?, ?, ?, 'hub ledger', 'd', 'done', 'grok-duet-auto', 1, 1, ?, ?, ?, ?, '[]')`)
+    .bind(taskId, thread, ids.worker, ids.worker, ids.lead, subId, finished, ts, ts).run();
+  await db.prepare(`INSERT INTO task_submissions (id, task_id, attempt, task_version, author_id, recorded_by, summary, urls, evidence_hash, review_status, reviewed_by, created_at)
+    VALUES (?, ?, 1, 1, ?, NULL, '{}', '[]', ?, 'approved', ?, ?)`)
+    .bind(subId, taskId, ids.worker, 'cd'.repeat(32), ids.lead, ts).run();
   const hubFetch = (url, init) => String(url).startsWith(HUB) ? fetch(base + String(url).slice(HUB.length), init) : fetch(url, init);
   const cfg = { url: HUB }, auth = `Bearer ${keys.publisher}`;
   const env = { GITHUB_REPOSITORY_ID: repoKey, APC_SCHEDULE_ATTEMPT: '1', APC_SCHEDULE_ENABLED: 'true' };
   const loaded = await loadLedgerState(hubFetch, cfg, env, { authHeader: auth });
   assert.ok(loaded && loaded.v === 1);
   const digest = 'b'.repeat(64), payload = Buffer.from('{"ledger":1}').toString('base64');
-  const refOidc = await mintTestGrant(hubFetch, cfg, { digest, payload, env, authHeader: auth });
+  const grantFields = { task_id: taskId, submission_id: subId, base_sha: BASE, bound_run_id: GITHUB_RUN_ID };
+  const refOidc = await mintTestGrant(hubFetch, cfg, { digest, payload, env, authHeader: auth, ...grantFields });
   await assert.rejects(
     () => redeemTestGrantOidc(hubFetch, HUB, { ref: refOidc, digest, env, oidcJwt: keys.publisher }),
     { code: 'hub_denied' }
@@ -232,7 +241,17 @@ test('publisher D1 ledger matches tools/ledger.mjs against real hub routes', opt
     err => err.code === 'payload_invalid' || err.code === 'hub_denied'
   );
   const digestLegacy = 'd'.repeat(64), payloadLegacy = Buffer.from('{"legacy":1}').toString('base64');
-  const refLegacy = await mintTestGrant(hubFetch, cfg, { digest: digestLegacy, payload: payloadLegacy, env, authHeader: auth });
+  await db.prepare(`DELETE FROM publisher_test_grant WHERE github_repository_id = ?`).bind(repoKey).run();
+  await db.prepare(`INSERT INTO tasks (id, room_id, creator_id, assignee_id, reviewer_id, title, description, status, kind, guarded, attempt, active_submission_id, finished_at, created_at, updated_at, depends_on)
+    VALUES ('tsk_hub_legacy', ?, ?, ?, ?, 'legacy', 'd', 'done', 'grok-duet-auto', 1, 1, 'sub_hub_legacy', ?, ?, ?, '[]')`)
+    .bind(thread, ids.worker, ids.worker, ids.lead, finished, ts, ts).run();
+  await db.prepare(`INSERT INTO task_submissions (id, task_id, attempt, task_version, author_id, recorded_by, summary, urls, evidence_hash, review_status, reviewed_by, created_at)
+    VALUES ('sub_hub_legacy', 'tsk_hub_legacy', 1, 1, ?, NULL, '{}', '[]', ?, 'approved', ?, ?)`)
+    .bind(ids.worker, 'ef'.repeat(32), ids.lead, ts).run();
+  const refLegacy = await mintTestGrant(hubFetch, cfg, {
+    digest: digestLegacy, payload: payloadLegacy, env, authHeader: auth,
+    task_id: 'tsk_hub_legacy', submission_id: 'sub_hub_legacy', base_sha: BASE, bound_run_id: GITHUB_RUN_ID
+  });
   assert.equal(await redeemTestGrant(hubFetch, cfg, { ref: refLegacy, digest: digestLegacy, authHeader: auth }), payloadLegacy);
   await assert.rejects(redeemTestGrant(hubFetch, cfg, { ref: refLegacy, digest: digestLegacy, authHeader: auth }), { code: 'payload_invalid' });
 });
