@@ -38,7 +38,9 @@ jobs:
             test
           sparse-checkout-cone-mode: false
       - name: Docker engine probe
-        run: docker version
+        run: |
+          docker version
+          docker pull node:24-bookworm-slim
       - name: Optional synthetic grant mint
         id: mint
         continue-on-error: true

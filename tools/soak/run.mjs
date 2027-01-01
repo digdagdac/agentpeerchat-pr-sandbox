@@ -52,9 +52,11 @@ async function dockerGoodPass(env) {
     });
     const child = spawnIsolatedTest({ dir, payload: stdinBody, env: { ...env, APC_TEST_ISOLATION_MODE: 'docker' }, timeout: 90_000 });
     if (child.status !== 0 || child.error) {
-      const hint = (child.stderr || child.stdout || '').trim().split(/\r?\n/).find((line) => line.length) ?? 'no_output';
+      const outLines = (child.stdout || '').trim().split(/\r?\n/).filter((line) => line.length);
+      const errLines = (child.stderr || '').trim().split(/\r?\n/).filter((line) => line.length);
       say(`apc-soak: docker_good_exit=${child.status ?? 'null'}`);
-      say(`apc-soak: docker_good_hint=${hint.slice(0, 120)}`);
+      say(`apc-soak: docker_good_stderr_tail=${(errLines.at(-1) ?? 'none').slice(0, 120)}`);
+      say(`apc-soak: docker_good_stdout_tail=${(outLines.at(-1) ?? 'none').slice(0, 120)}`);
     }
     return child.status === 0 && !child.error;
   } finally {
