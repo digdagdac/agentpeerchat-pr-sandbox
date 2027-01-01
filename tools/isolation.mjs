@@ -31,6 +31,16 @@ function minimalEnv() {
   return Object.fromEntries(['PATH'].filter(name => process.env[name]).map(name => [name, process.env[name]]));
 }
 
+const SOAK_CONTAINER_ENV_ALLOWLIST = ['APC_SOAK_PROBE_EMPTY_WORK'];
+
+function soakProbeEnv(env) {
+  const out = {};
+  for (const key of SOAK_CONTAINER_ENV_ALLOWLIST) {
+    if (env[key] !== undefined && env[key] !== '') out[key] = String(env[key]);
+  }
+  return out;
+}
+
 function operationalDockerRequired(env) {
   const chosen = mode(env);
   return chosen === 'docker'
@@ -75,9 +85,13 @@ function spawnPermission({ dir, payload, timeout }) {
 }
 
 /** Docker path: tools bundle ro-mounted; /work is container tmpfs (compatible with --user node). */
-function spawnDockerNone({ dir, payload, timeout }) {
+function spawnDockerNone({ dir, payload, timeout, probeEnv = {} }) {
   void dir;
   const image = DEFAULT_DOCKER_IMAGE;
+  const probeFlags = [];
+  for (const [key, value] of Object.entries(probeEnv)) {
+    probeFlags.push('-e', `${key}=${value}`);
+  }
   return spawnSync('docker', [
     'run', '--rm',
     '--network', 'none',
@@ -89,6 +103,7 @@ function spawnDockerNone({ dir, payload, timeout }) {
     '--cap-drop', 'ALL',
     '-v', `${TOOL_DIR}:/opt/apc/tools:ro`,
     '-e', 'HOME=/tmp',
+    ...probeFlags,
     '-w', '/work',
     '-i',
     image,
@@ -108,7 +123,7 @@ function spawnDockerNone({ dir, payload, timeout }) {
 export function spawnIsolatedTest({ dir, payload, env = process.env, timeout = 60_000 }) {
   const chosen = mode(env);
   if (chosen === 'subprocess') {
-    const childEnv = minimalEnv();
+    const childEnv = { ...minimalEnv(), ...soakProbeEnv(env) };
     childEnv.APC_ISOLATION_ROOT = dir;
     return spawnSync(process.execPath, [ISOLATED, dir], {
       cwd: dir,
@@ -123,13 +138,13 @@ export function spawnIsolatedTest({ dir, payload, env = process.env, timeout = 6
   }
   if (chosen === 'docker' || (chosen === 'auto' && operationalDockerRequired(env))) {
     if (!dockerOk()) return { status: 127, stdout: '', stderr: 'isolation_unavailable', error: new Error('isolation_unavailable') };
-    return spawnDockerNone({ dir, payload, timeout });
+    return spawnDockerNone({ dir, payload, timeout, probeEnv: soakProbeEnv(env) });
   }
   if (chosen === 'permission') {
     if (!supportsPermission()) return { status: 127, stdout: '', stderr: 'permission_unavailable', error: new Error('permission_unavailable') };
     return spawnPermission({ dir, payload, timeout });
   }
-  if (chosen === 'auto' && dockerOk()) return spawnDockerNone({ dir, payload, timeout });
+  if (chosen === 'auto' && dockerOk()) return spawnDockerNone({ dir, payload, timeout, probeEnv: soakProbeEnv(env) });
   if (supportsPermission()) return spawnPermission({ dir, payload, timeout });
   return { status: 127, stdout: '', stderr: 'isolation_unavailable', error: new Error('isolation_unavailable') };
 }

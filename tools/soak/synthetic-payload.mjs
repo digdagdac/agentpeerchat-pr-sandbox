@@ -1,6 +1,6 @@
 // Fixed synthetic submission bytes for GHA soak (not from room).
 import { createHash } from 'node:crypto';
-import { baseFiles, goodFiles, REPO_ID } from '../test/fixtures.mjs';
+import { baseFiles, goodFiles, REPO_ID } from './soak-fixtures.mjs';
 
 export const SOAK_MARKER = 'apc164-synthetic-soak-v1';
 export const repositoryId = String(REPO_ID);

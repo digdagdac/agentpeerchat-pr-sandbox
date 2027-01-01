@@ -3,11 +3,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { githubOidcJwt } from '../oidc.mjs';
-import { assertDockerBeforeHubRedeem, DEFAULT_DOCKER_IMAGE, dockerOk } from '../isolation.mjs';
+import { githubOidcJwt } from './_bundle/oidc.mjs';
+import { assertDockerBeforeHubRedeem, DEFAULT_DOCKER_IMAGE, dockerOk } from './_bundle/isolation.mjs';
 import {
-  dockerBadSubmissionFails, dockerGoodPass, dockerHostReadFails, dockerNetworkBlocked,
-  hostMarkerPositive, hostNetworkPositive
+  closeHostNetwork, dockerBadSubmissionFails, dockerEmptyWorkTmpfs, dockerGoodPass, dockerHostReadFails,
+  dockerNetworkBlocked, hostMarkerPositive, hostNetworkPositive
 } from './docker-probes.mjs';
 import { assertProductionOidcClaims, verifyGithubJwtSignature } from './github-jwks-verify.mjs';
 import { leakScan } from './leak-scan.mjs';
@@ -44,10 +44,10 @@ function claimMeta(jwt) {
 
 function tamperJwtSignature(jwt) {
   const parts = jwt.split('.');
-  if (parts.length !== 3) return jwt;
+  if (parts.length !== 3 || !parts[2]) return jwt;
   const sig = parts[2];
-  const flip = sig.endsWith('A') ? `${sig.slice(0, -1)}B` : `${sig.slice(0, -1)}A`;
-  return `${parts[0]}.${parts[1]}.${flip}`;
+  const head = sig[0] === 'A' ? 'B' : 'A';
+  return `${parts[0]}.${parts[1]}.${head}${sig.slice(1)}`;
 }
 
 function assertHubDenied(fn) {
@@ -86,16 +86,20 @@ const hostMarkerOk = hostMarkerPositive(env);
 say(`apc-soak: host_marker_positive=${hostMarkerOk ? 'pass' : 'fail'}`);
 if (!hostMarkerOk) failed++;
 
-const { fetchOk, port: controlPort } = await hostNetworkPositive();
-say(`apc-soak: host_network_positive=${fetchOk ? 'pass' : 'fail'}`);
-if (!fetchOk || !controlPort) failed++;
+const hostNet = await hostNetworkPositive(env);
+say(`apc-soak: host_network_positive=${hostNet.fetchOk ? 'pass' : 'fail'}`);
+say(`apc-soak: host_network_gateway=${hostNet.hostTarget}`);
+if (!hostNet.fetchOk || !hostNet.port) failed++;
 
 const marker = join(env.RUNNER_TEMP || tmpdir(), `apc-soak-host-marker-${process.pid}`);
 writeFileSync(marker, 'host-only', 'utf8');
 
+const emptyWork = await dockerEmptyWorkTmpfs(env, baseFiles);
+say(`apc-soak: docker_empty_work_tmpfs=${emptyWork ? 'pass' : 'fail'}`);
+if (!emptyWork) failed++;
+
 const dockerGood = await dockerGoodPass(env, baseFiles);
 say(`apc-soak: docker_good=${dockerGood ? 'pass' : 'fail'}`);
-say(`apc-soak: docker_empty_work_tmpfs=${dockerGood ? 'pass' : 'fail'}`);
 if (!dockerGood) failed++;
 
 const badSub = await dockerBadSubmissionFails(env, baseFiles);
@@ -106,10 +110,11 @@ const hostBlocked = await dockerHostReadFails(env, baseFiles, marker);
 say(`apc-soak: docker_host_read_blocked=${hostBlocked ? 'pass' : 'fail'}`);
 if (!hostBlocked) failed++;
 
-const netBlocked = await dockerNetworkBlocked(env, baseFiles, controlPort);
+const netBlocked = await dockerNetworkBlocked(env, baseFiles, hostNet);
 say(`apc-soak: docker_network_blocked=${netBlocked ? 'pass' : 'fail'}`);
 if (!netBlocked) failed++;
 
+await closeHostNetwork(hostNet);
 rmSync(marker, { force: true });
 
 const runnerOidc = env.GITHUB_ACTIONS === 'true' && env.ACTIONS_ID_TOKEN_REQUEST_URL && env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;

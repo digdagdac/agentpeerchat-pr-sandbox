@@ -3,10 +3,6 @@ name: APC synthetic OIDC Docker soak
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - ops/item164-synthetic-oidc-docker-20260101
-
 permissions: {}
 
 concurrency:
@@ -24,7 +20,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           sparse-checkout: |
-            tools
+            tools/soak
             src
             test
           sparse-checkout-cone-mode: false
