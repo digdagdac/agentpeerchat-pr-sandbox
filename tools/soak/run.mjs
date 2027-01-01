@@ -55,7 +55,6 @@ async function dockerGoodPass(env) {
       const outLines = (child.stdout || '').trim().split(/\r?\n/).filter((line) => line.length);
       const errLines = (child.stderr || '').trim().split(/\r?\n/).filter((line) => line.length);
       say(`apc-soak: docker_good_exit=${child.status ?? 'null'}`);
-      const outLines = (child.stdout || '').trim().split(/\r?\n/).filter((line) => line.length);
       const diag = [...outLines, ...errLines].find((line) => line.startsWith('isolated_fail:'));
       say(`apc-soak: docker_good_reason=${diag ?? errLines.find((line) => /tests_failed|isolation_|payload_/.test(line)) ?? 'unknown'}`);
       for (const line of errLines.slice(-6)) say(`apc-soak: docker_trace=${line.slice(0, 100)}`);
