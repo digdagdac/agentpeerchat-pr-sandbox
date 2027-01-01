@@ -11,6 +11,7 @@ if (!source) {
   process.exit(0);
 }
 const tests = [
+  'tools/test/soak-run-docker-probes.test.mjs',
   'tools/test/soak-synthetic-redeem.test.mjs',
   'tools/test/adversarial-r7.test.mjs',
   'tools/test/adversarial-r7-e2e.test.mjs',

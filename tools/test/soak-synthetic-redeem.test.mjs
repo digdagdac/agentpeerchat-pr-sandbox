@@ -50,16 +50,32 @@ const verifyBase = {
   refAllow: 'refs/heads/main'
 };
 
-test('SOAK_SYN_REDEEM_200_410: runner-memory grant lifecycle', async () => {
+test('SOAK_SYN_REDEEM_200_410: runner-memory grant lifecycle + no-store', async () => {
   resetSyntheticGrants();
   const ref = 'ref-soak-1';
   mintSyntheticGrant({ ref, digest, payload, binding: verifyBase.binding });
   const jwt = await signGithubOidcJwt(keyPair, baseClaims());
-  assert.equal(await redeemSyntheticGrant({ ref, digest, jwt, verifyOpts: verifyBase }), 200);
-  assert.equal(await redeemSyntheticGrant({ ref, digest, jwt, verifyOpts: verifyBase }), 410);
+  const ok = await redeemSyntheticGrant({ ref, digest, jwt, verifyOpts: verifyBase });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.cacheControl, 'no-store');
+  assert.equal(ok.body?.digest, digest);
+  const retry = await redeemSyntheticGrant({ ref, digest, jwt, verifyOpts: verifyBase });
+  assert.equal(retry.status, 410);
 });
 
-test('SOAK_SYN_REDEEM_403: aud workflow sha attempt', async () => {
+test('SOAK_SYN_REDEEM_CONCURRENT: one 200 then 410', async () => {
+  resetSyntheticGrants();
+  const ref = 'ref-concurrent';
+  mintSyntheticGrant({ ref, digest, payload, binding: verifyBase.binding });
+  const jwt = await signGithubOidcJwt(keyPair, baseClaims());
+  const results = await Promise.all(
+    Array.from({ length: 3 }, () => redeemSyntheticGrant({ ref, digest, jwt, verifyOpts: verifyBase }))
+  );
+  assert.equal(results.filter((r) => r.status === 200).length, 1);
+  assert.equal(results.filter((r) => r.status === 410).length, 2);
+});
+
+test('SOAK_SYN_REDEEM_403: aud workflow sha attempt digest order', async () => {
   resetSyntheticGrants();
   const jwt = await signGithubOidcJwt(keyPair, baseClaims());
   for (const [name, verifyOpts] of [
@@ -70,12 +86,16 @@ test('SOAK_SYN_REDEEM_403: aud workflow sha attempt', async () => {
     const ref = `ref-${name}`;
     const binding = verifyOpts.binding ?? verifyBase.binding;
     mintSyntheticGrant({ ref, digest, payload, binding });
-    assert.equal(await redeemSyntheticGrant({ ref, digest, jwt, verifyOpts: { ...verifyBase, ...verifyOpts, binding } }), 403, name);
+    const res = await redeemSyntheticGrant({ ref, digest, jwt, verifyOpts: { ...verifyBase, ...verifyOpts, binding } });
+    assert.equal(res.status, 403, name);
   }
   const jwtBadAttempt = await signGithubOidcJwt(keyPair, baseClaims({ run_attempt: 2 }));
   const refA = 'ref-attempt';
   mintSyntheticGrant({ ref: refA, digest, payload, binding: verifyBase.binding });
-  assert.equal(await redeemSyntheticGrant({ ref: refA, digest, jwt: jwtBadAttempt, verifyOpts: verifyBase }), 403);
+  assert.equal((await redeemSyntheticGrant({ ref: refA, digest, jwt: jwtBadAttempt, verifyOpts: verifyBase })).status, 403);
+  const refDig = 'ref-digest';
+  mintSyntheticGrant({ ref: refDig, digest, payload, binding: verifyBase.binding });
+  assert.equal((await redeemSyntheticGrant({ ref: refDig, digest: 'a'.repeat(64), jwt, verifyOpts: verifyBase })).status, 409);
 });
 
 test('SOAK_RUN_MJS_NO_HUB: soak entrypoint does not reference operational hub URL', () => {
@@ -86,4 +106,5 @@ test('SOAK_RUN_MJS_NO_HUB: soak entrypoint does not reference operational hub UR
   assert.match(src, /synthetic_redeem_http/);
   assert.match(src, /docker_bad_submission_tests_failed/);
   assert.match(src, /docker_network_blocked/);
+  assert.match(src, /host_marker_positive/);
 });

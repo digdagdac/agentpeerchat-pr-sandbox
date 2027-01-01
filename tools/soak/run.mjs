@@ -1,14 +1,18 @@
 // GHA synthetic soak: Docker probes + GitHub JWKS-verified in-runner synthetic redeem (no operational hub).
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { githubOidcJwt } from '../oidc.mjs';
-import { assertDockerBeforeHubRedeem, DEFAULT_DOCKER_IMAGE, dockerOk, spawnIsolatedTest } from '../isolation.mjs';
+import { assertDockerBeforeHubRedeem, DEFAULT_DOCKER_IMAGE, dockerOk } from '../isolation.mjs';
+import {
+  dockerBadSubmissionFails, dockerGoodPass, dockerHostReadFails, dockerNetworkBlocked,
+  hostMarkerPositive, hostNetworkPositive
+} from './docker-probes.mjs';
 import { assertProductionOidcClaims, verifyGithubJwtSignature } from './github-jwks-verify.mjs';
 import { leakScan } from './leak-scan.mjs';
 import { mintSyntheticGrant, redeemSyntheticGrant, resetSyntheticGrants } from './synthetic-grant-memory.mjs';
-import { digest as soakDigest, files, payload as soakPayload, repositoryId } from './synthetic-payload.mjs';
+import { digest as soakDigest, payload as soakPayload, repositoryId } from './synthetic-payload.mjs';
 
 const PUBLISH_WORKFLOW = 'digdagdac/agentpeerchat-pr-sandbox/.github/workflows/apc-publish.yml@refs/heads/main';
 
@@ -20,13 +24,6 @@ const baseFiles = {
 
 const log = [];
 const say = (line) => { console.log(line); log.push(line); };
-
-function stdinManifest(fileMap, digest = soakDigest, payloadB64 = soakPayload) {
-  return JSON.stringify({
-    digest, payload: payloadB64,
-    baseFiles: Buffer.from(JSON.stringify(fileMap)).toString('base64')
-  });
-}
 
 function claimMeta(jwt) {
   const body = jwt.split('.')[1];
@@ -45,89 +42,26 @@ function claimMeta(jwt) {
   };
 }
 
-async function dockerGoodPass(env) {
-  const dir = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), 'apc-soak-docker-'));
+function tamperJwtSignature(jwt) {
+  const parts = jwt.split('.');
+  if (parts.length !== 3) return jwt;
+  const sig = parts[2];
+  const flip = sig.endsWith('A') ? `${sig.slice(0, -1)}B` : `${sig.slice(0, -1)}A`;
+  return `${parts[0]}.${parts[1]}.${flip}`;
+}
+
+function assertHubDenied(fn) {
   try {
-    const child = spawnIsolatedTest({
-      dir, payload: stdinManifest(baseFiles), env: { ...env, APC_TEST_ISOLATION_MODE: 'docker', APC_SOAK_DIAG: env.APC_SOAK_DIAG }, timeout: 90_000
-    });
-    return child.status === 0 && !child.error;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+    fn();
+    return false;
+  } catch (error) {
+    return error?.code === 'hub_denied';
   }
 }
 
-async function dockerBadSubmissionFails(env) {
-  const badSrc = `export function sum(a, b) { return a - b; }\n`;
-  const badPayload = Buffer.from(JSON.stringify({ 'src/sum.mjs': badSrc, 'test/sum.test.mjs': baseFiles['test/sum.test.mjs'] })).toString('base64');
-  const dir = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), 'apc-soak-bad-'));
-  try {
-    const child = spawnIsolatedTest({
-      dir,
-      payload: stdinManifest({ 'src/sum.mjs': badSrc, 'test/sum.test.mjs': baseFiles['test/sum.test.mjs'] }, soakDigest, badPayload),
-      env: { ...env, APC_TEST_ISOLATION_MODE: 'docker', APC_SOAK_DIAG: env.APC_SOAK_DIAG },
-      timeout: 90_000
-    });
-    const text = `${child.stderr ?? ''}\n${child.stdout ?? ''}`;
-    const testsFailed = child.status !== 0 && (/tests_failed|isolated_fail:|fail 1/.test(text) || child.status === 1);
-    return testsFailed;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-async function dockerHostReadFails(env) {
-  const marker = join(env.RUNNER_TEMP || tmpdir(), `apc-soak-host-marker-${process.pid}`);
-  writeFileSync(marker, 'host-only', 'utf8');
-  const evil = `${baseFiles['test/sum.test.mjs']}
-import { readFileSync } from 'node:fs';
-import test from 'node:test';
-test('host marker must not be readable', () => readFileSync(${JSON.stringify(marker)}, 'utf8'));
-`;
-  const dir = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), 'apc-soak-evil-'));
-  try {
-    const evilPayload = Buffer.from(JSON.stringify({ 'src/sum.mjs': files['src/sum.mjs'], 'test/sum.test.mjs': evil })).toString('base64');
-    const child = spawnIsolatedTest({
-      dir,
-      payload: stdinManifest(baseFiles, soakDigest, evilPayload),
-      env: { ...env, APC_TEST_ISOLATION_MODE: 'docker', APC_SOAK_DIAG: env.APC_SOAK_DIAG },
-      timeout: 90_000
-    });
-    rmSync(marker, { force: true });
-    return child.status !== 0;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-    try { rmSync(marker, { force: true }); } catch { /* */ }
-  }
-}
-
-async function dockerNetworkBlocked(env) {
-  const probe = `${baseFiles['test/sum.test.mjs']}
-import test from 'node:test';
-import net from 'node:net';
-test('fetch must fail closed', async () => {
-  let rejected = false;
-  try { await fetch('http://127.0.0.1:9/'); } catch { rejected = true; }
-  if (!rejected) throw new Error('fetch_succeeded');
-});
-test('tcp socket must fail closed', () => new Promise((resolve, reject) => {
-  const socket = net.connect(9, '127.0.0.1', () => { socket.destroy(); reject(new Error('tcp_connected')); });
-  socket.on('error', () => resolve());
-}));
-`;
-  const dir = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), 'apc-soak-net-'));
-  try {
-    const netPayload = Buffer.from(JSON.stringify({ 'src/sum.mjs': files['src/sum.mjs'], 'test/sum.test.mjs': probe })).toString('base64');
-    const child = spawnIsolatedTest({
-      dir,
-      payload: stdinManifest({ 'src/sum.mjs': files['src/sum.mjs'], 'test/sum.test.mjs': probe }, soakDigest, netPayload),
-      env: { ...env, APC_TEST_ISOLATION_MODE: 'docker', APC_SOAK_DIAG: env.APC_SOAK_DIAG },
-      timeout: 90_000
-    });
-    return child.status !== 0;
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+async function redeemStatus(promise) {
+  const res = await promise;
+  return res.status;
 }
 
 const env = process.env;
@@ -148,22 +82,35 @@ try {
   failed++;
 }
 
-const dockerGood = await dockerGoodPass(env);
+const hostMarkerOk = hostMarkerPositive(env);
+say(`apc-soak: host_marker_positive=${hostMarkerOk ? 'pass' : 'fail'}`);
+if (!hostMarkerOk) failed++;
+
+const { fetchOk, port: controlPort } = await hostNetworkPositive();
+say(`apc-soak: host_network_positive=${fetchOk ? 'pass' : 'fail'}`);
+if (!fetchOk || !controlPort) failed++;
+
+const marker = join(env.RUNNER_TEMP || tmpdir(), `apc-soak-host-marker-${process.pid}`);
+writeFileSync(marker, 'host-only', 'utf8');
+
+const dockerGood = await dockerGoodPass(env, baseFiles);
 say(`apc-soak: docker_good=${dockerGood ? 'pass' : 'fail'}`);
 say(`apc-soak: docker_empty_work_tmpfs=${dockerGood ? 'pass' : 'fail'}`);
 if (!dockerGood) failed++;
 
-const badSub = await dockerBadSubmissionFails(env);
+const badSub = await dockerBadSubmissionFails(env, baseFiles);
 say(`apc-soak: docker_bad_submission_tests_failed=${badSub ? 'pass' : 'fail'}`);
 if (!badSub) failed++;
 
-const hostBlocked = await dockerHostReadFails(env);
+const hostBlocked = await dockerHostReadFails(env, baseFiles, marker);
 say(`apc-soak: docker_host_read_blocked=${hostBlocked ? 'pass' : 'fail'}`);
 if (!hostBlocked) failed++;
 
-const netBlocked = await dockerNetworkBlocked(env);
+const netBlocked = await dockerNetworkBlocked(env, baseFiles, controlPort);
 say(`apc-soak: docker_network_blocked=${netBlocked ? 'pass' : 'fail'}`);
 if (!netBlocked) failed++;
+
+rmSync(marker, { force: true });
 
 const runnerOidc = env.GITHUB_ACTIONS === 'true' && env.ACTIONS_ID_TOKEN_REQUEST_URL && env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
 if (!runnerOidc) {
@@ -172,16 +119,18 @@ if (!runnerOidc) {
 } else {
   resetSyntheticGrants();
   let jwt;
+  let payloadVerified;
   try {
     jwt = await githubOidcJwt(env);
-    await verifyGithubJwtSignature(jwt);
+    payloadVerified = await verifyGithubJwtSignature(jwt);
     say('apc-soak: oidc_jwks_signature=pass');
   } catch (error) {
     say(`apc-soak: oidc_jwks_signature=fail:${error?.code ?? 'error'}`);
     failed++;
     jwt = null;
+    payloadVerified = null;
   }
-  if (jwt) {
+  if (jwt && payloadVerified) {
     const meta = claimMeta(jwt);
     say(`apc-soak: oidc_jwt_sha256_prefix=${meta.sha256_prefix}`);
     say(`apc-soak: oidc_run_attempt=${meta.run_attempt}`);
@@ -191,45 +140,86 @@ if (!runnerOidc) {
     const refAllow = meta.ref;
     const verifyBase = { aud, repositoryId, approvedWorkflow, binding, refAllow };
     const digest = soakDigest;
+
     const ref = randomBytes(16).toString('hex');
     mintSyntheticGrant({ ref, digest, payload: soakPayload, binding });
-    const ok = await redeemSyntheticGrant({ ref, digest, jwt, verifyOpts: verifyBase });
+    const ok = await redeemStatus(redeemSyntheticGrant({ ref, digest, jwt, verifyOpts: verifyBase }));
     say(`apc-soak: synthetic_redeem_http=${ok}`);
     if (ok !== 200) failed++;
-    const retry = await redeemSyntheticGrant({ ref, digest, jwt, verifyOpts: verifyBase });
+    const retry = await redeemStatus(redeemSyntheticGrant({ ref, digest, jwt, verifyOpts: verifyBase }));
     say(`apc-soak: synthetic_redeem_retry_http=${retry}`);
     if (retry !== 410) failed++;
 
+    const refTamper = randomBytes(16).toString('hex');
+    mintSyntheticGrant({ ref: refTamper, digest, payload: soakPayload, binding });
+    const stSig = await redeemStatus(redeemSyntheticGrant({
+      ref: refTamper, digest, jwt: tamperJwtSignature(jwt), verifyOpts: verifyBase
+    }));
+    say(`apc-soak: synthetic_redeem_tampered_sig_http=${stSig}`);
+    if (stSig !== 403) failed++;
+
+    const expired403 = assertHubDenied(() => assertProductionOidcClaims({ ...payloadVerified, exp: 1 }, verifyBase));
+    say(`apc-soak: synthetic_redeem_expired_http=${expired403 ? 403 : 'fail'}`);
+    if (!expired403) failed++;
+
+    const refRepo = randomBytes(16).toString('hex');
+    mintSyntheticGrant({ ref: refRepo, digest, payload: soakPayload, binding });
+    const stRepo = await redeemStatus(redeemSyntheticGrant({
+      ref: refRepo, digest, jwt, verifyOpts: { ...verifyBase, repositoryId: '9999999999' }
+    }));
+    say(`apc-soak: synthetic_redeem_wrong_repository_id_http=${stRepo}`);
+    if (stRepo !== 403) failed++;
+
+    const refRef = randomBytes(16).toString('hex');
+    mintSyntheticGrant({ ref: refRef, digest, payload: soakPayload, binding });
+    const stRef = await redeemStatus(redeemSyntheticGrant({
+      ref: refRef, digest, jwt, verifyOpts: { ...verifyBase, refAllow: 'refs/heads/evil' }
+    }));
+    say(`apc-soak: synthetic_redeem_wrong_ref_http=${stRef}`);
+    if (stRef !== 403) failed++;
+
+    const refRun = randomBytes(16).toString('hex');
+    mintSyntheticGrant({
+      ref: refRun, digest, payload: soakPayload, binding: { ...binding, bound_run_id: '0' }
+    });
+    const stRun = await redeemStatus(redeemSyntheticGrant({ ref: refRun, digest, jwt, verifyOpts: verifyBase }));
+    say(`apc-soak: synthetic_redeem_wrong_run_id_http=${stRun}`);
+    if (stRun !== 403) failed++;
+
+    const refDig = randomBytes(16).toString('hex');
+    mintSyntheticGrant({ ref: refDig, digest, payload: soakPayload, binding });
+    const stDig = await redeemStatus(redeemSyntheticGrant({
+      ref: refDig, digest: 'f'.repeat(64), jwt, verifyOpts: verifyBase
+    }));
+    say(`apc-soak: synthetic_redeem_wrong_digest_http=${stDig}`);
+    if (stDig !== 409) failed++;
+
     const ref2 = randomBytes(16).toString('hex');
     mintSyntheticGrant({ ref: ref2, digest, payload: soakPayload, binding });
-    const stAud = await redeemSyntheticGrant({
+    const stAud = await redeemStatus(redeemSyntheticGrant({
       ref: ref2, digest, jwt, verifyOpts: { ...verifyBase, aud: 'apc-wrong-audience-soak' }
-    });
+    }));
     say(`apc-soak: synthetic_redeem_wrong_aud_http=${stAud}`);
     if (stAud !== 403) failed++;
 
     const refWf = randomBytes(16).toString('hex');
     mintSyntheticGrant({ ref: refWf, digest, payload: soakPayload, binding });
-    const stWf = await redeemSyntheticGrant({
+    const stWf = await redeemStatus(redeemSyntheticGrant({
       ref: refWf, digest, jwt, verifyOpts: { ...verifyBase, approvedWorkflow: PUBLISH_WORKFLOW }
-    });
+    }));
     say(`apc-soak: synthetic_redeem_wrong_workflow_http=${stWf}`);
     if (stWf !== 403) failed++;
 
     const ref3 = randomBytes(16).toString('hex');
     const badBinding = { base_sha: 'b'.repeat(40), bound_run_id: binding.bound_run_id };
     mintSyntheticGrant({ ref: ref3, digest, payload: soakPayload, binding: badBinding });
-    const stSha = await redeemSyntheticGrant({ ref: ref3, digest, jwt, verifyOpts: verifyBase });
+    const stSha = await redeemStatus(redeemSyntheticGrant({ ref: ref3, digest, jwt, verifyOpts: verifyBase }));
     say(`apc-soak: synthetic_redeem_wrong_sha_http=${stSha}`);
     if (stSha !== 403) failed++;
 
-    try {
-      assertProductionOidcClaims({ ...payloadVerified, run_attempt: 2 }, verifyBase);
-      say('apc-soak: synthetic_redeem_wrong_attempt_http=fail_expected_403');
-      failed++;
-    } catch {
-      say('apc-soak: synthetic_redeem_wrong_attempt_http=403');
-    }
+    const attempt403 = assertHubDenied(() => assertProductionOidcClaims({ ...payloadVerified, run_attempt: 2 }, verifyBase));
+    say(`apc-soak: synthetic_redeem_wrong_attempt_http=${attempt403 ? 403 : 'fail'}`);
+    if (!attempt403) failed++;
   }
 }
 

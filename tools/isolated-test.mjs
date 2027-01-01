@@ -20,6 +20,8 @@ for (const [path, content] of Object.entries(JSON.parse(Buffer.from(manifest.bas
 try {
   runTests({ dir, payload: manifest.payload });
   process.exit(0);
-} catch {
+} catch (err) {
+  const code = typeof err?.code === 'string' ? err.code : 'isolated_fail';
+  process.stderr.write(`apc-soak-isolated:${code}\n`);
   process.exit(1);
 }
