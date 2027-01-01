@@ -14,9 +14,9 @@ export async function createOidcTestKeyPair() {
 }
 
 export function mockGithubOidcJwksFetch(publicJwk) {
-  return async (request) => {
-    const url = new URL(request.url);
-    if (url.hostname !== 'token.actions.githubusercontent.com') return fetch(request);
+  return async (input) => {
+    const url = new URL(typeof input === 'string' ? input : input.url);
+    if (url.hostname !== 'token.actions.githubusercontent.com') return fetch(input);
     if (url.pathname.includes('openid-configuration')) {
       return Response.json({ jwks_uri: 'https://token.actions.githubusercontent.com/.well-known/jwks' });
     }
