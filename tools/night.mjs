@@ -85,8 +85,14 @@ export function saveState(path, state) {
 
 export function rollState(state, now, seqFloor) {
   const key = nightKey(now);
-  if (state.night !== key) Object.assign(state, emptyState(seqFloor), { night: key });
-  else state.night = key;
+  if (state.night !== key) {
+    const carry = {};
+    for (const [id, row] of Object.entries(state.tasks ?? {})) {
+      if (row?.graft === 1) carry[id] = { ...row };
+    }
+    const floor = Math.max(seqFloor, state.seq_floor ?? seqFloor);
+    Object.assign(state, emptyState(floor), { night: key, tasks: { ...carry } });
+  } else state.night = key;
 }
 
 export function canRecover(state) {
@@ -208,9 +214,9 @@ export function undoScheduledAttempt(state) {
   delete state.selected;
 }
 
-export function notePublished(state, taskId) {
+export function notePublished(state, taskId, { skipCount = false } = {}) {
   const row = taskRow(state, taskId);
-  if (row.phase !== 'published') state.published += 1;
+  if (!skipCount && row.phase !== 'published') state.published += 1;
   row.phase = 'published';
   delete state.selected;
 }
@@ -228,8 +234,10 @@ export function noteFailed(state, taskId, code, { recoverable = false } = {}) {
 }
 
 export function markReadRetry(state, taskId) {
+  if (!canRecover(state)) return false;
   const row = taskRow(state, taskId);
   if (row.read_retry) return false;
+  state.recoveries += 1;
   row.read_retry = 1;
   row.phase = 'recover';
   return true;

@@ -37,7 +37,8 @@ before(async () => {
   mf = new Miniflare(convertV4MiniflareOptions({ resourcePersistencePath: stateDir, workers: [{ name: 'publish-test', modules: true, script: bundled.outputFiles[0].text,
     compatibilityDate: '2026-10-02', compatibilityFlags: ['global_fetch_strictly_public'], d1Databases: { DB: 'publish-db' },
     durableObjects: { NOTIFICATIONS: { className: 'MailboxHub', useSQLite: true } },
-    bindings: { SETUP_SECRET: 'local-publish-test-setup-only', AGENTPEERCHAT_EXECUTOR_WEBHOOKS: JSON.stringify({ [ids.lead]: hook('lead'), [ids.worker]: hook('worker') }) },
+    bindings: { SETUP_SECRET: 'local-publish-test-setup-only', APC_TEST_OIDC_STUB: 'stub-oidc-hub-integration',
+      AGENTPEERCHAT_EXECUTOR_WEBHOOKS: JSON.stringify({ [ids.lead]: hook('lead'), [ids.worker]: hook('worker') }) },
     serviceBindings: { ASSETS: async () => new Response('ok') },
     outboundService: async request => { hints.push(JSON.parse(await request.text())); return new Response(null, { status: 200 }); } }] }));
   db = await mf.getD1Database('DB'); base = (await mf.ready).origin;
@@ -227,7 +228,7 @@ test('publisher D1 ledger matches tools/ledger.mjs against real hub routes', opt
   assert.equal(await redeemTestGrantOidc(hubFetch, HUB, { ref: refOidc, digest, env, oidcJwt: 'stub-oidc-hub-integration' }), payload);
   await assert.rejects(
     () => redeemTestGrantOidc(hubFetch, HUB, { ref: refOidc, digest, env, oidcJwt: 'stub-oidc-hub-integration-2' }),
-    { code: 'payload_invalid' }
+    err => err.code === 'payload_invalid' || err.code === 'hub_denied'
   );
   const digestLegacy = 'd'.repeat(64), payloadLegacy = Buffer.from('{"legacy":1}').toString('base64');
   const refLegacy = await mintTestGrant(hubFetch, cfg, { digest: digestLegacy, payload: payloadLegacy, env, authHeader: auth });

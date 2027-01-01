@@ -8,11 +8,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  ledgerActive, loadLedgerState, mintTestGrant, redeemTestGrant, redeemTestGrantOidc, saveLedgerState
+  confirmPublishPermit, hubLedgerOpen, ledgerActive, loadLedgerState, loadNightCaps,
+  mintTestGrant, redeemTestGrant, redeemTestGrantOidc, reservePublishPermit, saveLedgerState, uncertainPublishPermit
 } from './ledger.mjs';
 import { githubOidcJwt } from './oidc.mjs';
 import {
-  SCHEDULE_OK_EXIT, assertLead, emptyState, gateSchedule, gateSchedulePublish,
+  NIGHT_PUBLISH_MAX, SCHEDULE_OK_EXIT, assertLead, emptyState, gateSchedule, gateSchedulePublish,
   notePublished, noteSkipped, readWorkroom, scheduleAttempt, scheduleEnabled,
   scheduledFailure, selectScheduled, taskRow, undoScheduledAttempt
 } from './night.mjs';
@@ -33,7 +34,7 @@ export const REASONS = {
   content_changed: false, source_not_owner: false, wrong_context: false, config_invalid: false, wrong_identity: false, payload_invalid: false, nothing_to_publish: false,
   hub_denied: false, hub_unavailable: false, reply_limited: false, reply_conflict: false, github_denied: false, github_unavailable: false, internal_error: false,
   schedule_idle: false, schedule_outside_window: false, schedule_limit_attempts: false, schedule_limit_published: false, schedule_deferred: false,
-  state_corrupt: false, state_unavailable: false, oidc_unavailable: false
+  state_corrupt: false, state_unavailable: false, oidc_unavailable: false, schedule_manual_forbidden: false
 };
 const STATES = ['ready', 'tests_passed', 'isolated_passed', 'published'];
 
@@ -174,24 +175,37 @@ function manualCandidates(items, config, now) {
   return items.filter(task => taskEligible(task, config, now)).sort((a, b) => b.seq - a.seq);
 }
 
-async function tryTask(ctx, config, room, task, message, action, { state, scheduled }) {
+async function tryTask(ctx, config, room, task, message, action, { state, scheduled, permitPublish = false }) {
   need(plain(message), 'hub_unavailable');
   const hasMarker = JSON.stringify(message.content ?? null).includes('APC-PR');
   if (!hasMarker) {
     if (scheduled && state) noteSkipped(state, task.id);
     return null;
   }
+  let permitId = null;
   try {
     need(message.id === task.source_message_id && message.thread_id === config.room && message.sender_id === config.owner && message.type === 'text' && message.reply_to == null, 'source_not_owner');
     const request = await validate(ctx, config, room, task, message);
+    if (permitPublish && state && (ledgerActive(ctx.env) || hubLedgerOpen(state))) {
+      const reserved = await reservePublishPermit(ctx.fetch, config, ctx.env, {
+        task_id: task.id, submission_id: task.active_submission_id, digest: request.digest, base_sha: request.base
+      }, { authHeader: authHeader(ctx.env) });
+      permitId = reserved.permit_id;
+      if (Number.isInteger(reserved.published)) state.published = reserved.published;
+      if (Number.isInteger(reserved.state_version)) state._stateVersion = reserved.state_version;
+    }
     const result = await action(request);
+    if (permitId) await confirmPublishPermit(ctx.fetch, config, ctx.env, permitId, { authHeader: authHeader(ctx.env) });
     if (result?.link) {
       await room.reply(message.id, `apc-pr-${task.active_submission_id}`,
         `초안 PR을 만들었습니다: ${result.link}\n과제: ${task.id}\nPR에서 "Approve workflows to run"을 눌러 검사를 시작하세요. 병합은 직접 결정합니다.`);
-      if (state) notePublished(state, task.id);
+      if (state) notePublished(state, task.id, { skipCount: Boolean(permitId) });
     }
     return result;
   } catch (error) {
+    if (permitId) {
+      try { await uncertainPublishPermit(ctx.fetch, config, ctx.env, permitId, { authHeader: authHeader(ctx.env) }); } catch { /* leave uncertain */ }
+    }
     const code = error instanceof Stop ? error.code : 'internal_error';
     if (state && scheduled) scheduledFailure(state, task.id, code);
     if (error instanceof Stop && REASONS[error.code]) {
@@ -215,7 +229,15 @@ async function loadScheduledState(ctx, config) {
 }
 
 async function persistState(ctx, config, state) {
-  if (ledgerActive(ctx.env)) await saveLedgerState(ctx.fetch, config, ctx.env, state, { authHeader: authHeader(ctx.env) });
+  if (ledgerActive(ctx.env) || state?._hubLedger) await saveLedgerState(ctx.fetch, config, ctx.env, state, { authHeader: authHeader(ctx.env) });
+}
+
+async function assertManualPublishAllowed(ctx, config) {
+  if ((scheduleAttempt(ctx.env) ?? 0) > 0) return;
+  const caps = await loadNightCaps(ctx.fetch, config, ctx.env, { authHeader: authHeader(ctx.env) });
+  if (!caps?.schedule_active) return;
+  if (ctx.env.APC_SCHEDULE_PHASE === 'publish') stop('schedule_manual_forbidden');
+  if (caps.published >= NIGHT_PUBLISH_MAX) stop('schedule_limit_published');
 }
 
 async function withRequest(ctx, action) {
@@ -247,9 +269,14 @@ async function withRequest(ctx, action) {
       assertTaskEligible(task, config, now);
       const { message } = await room.read(`/messages/${task.source_message_id}`);
       state.meter.hub_reads += 1;
-      const result = await tryTask(ctx, config, room, task, message, action, { state, scheduled: true });
-      await persistState(ctx, config, state);
-      return result;
+      try {
+        const result = await tryTask(ctx, config, room, task, message, action, { state, scheduled: true, permitPublish: true });
+        await persistState(ctx, config, state);
+        return result;
+      } catch (error) {
+        await persistState(ctx, config, state);
+        throw error;
+      }
     }
     for (;;) {
       state.meter.hub_reads += 1;
@@ -268,13 +295,15 @@ async function withRequest(ctx, action) {
       } catch (error) {
         await persistState(ctx, config, state);
         const row = state.tasks[task.id];
-        if (error instanceof Stop && row && ['failed', 'skipped', 'recover'].includes(row.phase)) continue;
+        if (error instanceof Stop && row?.phase === 'recover') stop('schedule_deferred');
+        if (error instanceof Stop && row && ['failed', 'skipped'].includes(row.phase)) continue;
         throw error;
       }
     }
   }
   const { items } = await room.read(`/threads/${config.room}/tasks`);
   need(Array.isArray(items), 'hub_unavailable');
+  if (ctx.env.APC_SCHEDULE_PHASE === 'publish' || !scheduled) await assertManualPublishAllowed(ctx, config);
   for (const task of manualCandidates(items, config, now)) {
     const { message } = await room.read(`/messages/${task.source_message_id}`);
     const result = await tryTask(ctx, config, room, task, message, action, { state: null, scheduled: false });
@@ -367,7 +396,6 @@ export function runTests({ dir, payload, timeout = 30_000 }) { // payload is bas
 
 export async function publish(ctx) {
   const result = await withRequest(ctx, async request => {
-    // First, and without a message: this may be a newer request that finished after check. The next run takes it.
     need(request.digest === ctx.env.APC_DIGEST, 'content_changed');
     need(ctx.env.APC_TEST_RESULT === 'success', 'tests_failed');
     return { link: `https://github.com/${REPO}/pull/${await draft(ctx, request)}` };

@@ -44,8 +44,8 @@ jobs:
           APC_SCHEDULE_PHASE: check
         run: node tools/publish.mjs check
 
-  # OIDC test-prep only (no room token). Staging stays on the runner; not uploaded as artifact/cache/output body.
-  test:
+  # OIDC mint only; no test code execution in this job.
+  test-prep:
     needs: check
     if: needs.check.outputs.digest != ''
     runs-on: ubuntu-24.04
@@ -53,7 +53,7 @@ jobs:
     permissions:
       id-token: write
     outputs:
-      test_result: ${{ steps.test-run.outcome }}
+      staging_dir: ${{ steps.test-prep.outputs.staging_dir }}
     steps:
       - name: Fetch this main commit
         shell: bash
@@ -70,15 +70,46 @@ jobs:
           APC_TEST_REF: ${{ needs.check.outputs.test_ref }}
           APC_DIGEST: ${{ needs.check.outputs.digest }}
         run: node tools/publish.mjs test-prep
+      - name: Upload staging (not logged; artifact is private to the workflow run)
+        uses: actions/upload-artifact@v4
+        with:
+          name: apc-test-staging
+          path: ${{ steps.test-prep.outputs.staging_dir }}
+          retention-days: 1
+          if-no-files-found: error
+
+  # No id-token: write; loads staging from artifact and runs submitted tests only.
+  test-run:
+    needs: [check, test-prep]
+    if: needs.check.outputs.digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: {}
+    outputs:
+      test_result: ${{ steps.test-run.outcome }}
+    steps:
+      - name: Fetch this main commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --quiet
+          git fetch --quiet --no-tags --depth=1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Download staging workspace
+        uses: actions/download-artifact@v4
+        with:
+          name: apc-test-staging
+          path: apc-test-staging
       - name: Run submitted tests in isolation
         id: test-run
         env:
-          APC_TEST_STAGING_DIR: ${{ steps.test-prep.outputs.staging_dir }}
+          APC_TEST_STAGING_DIR: ${{ github.workspace }}/apc-test-staging
         run: node tools/publish.mjs test-run
 
   publish:
-    needs: [check, test]
-    if: ${{ !cancelled() && needs.check.result == 'success' && needs.test.result == 'success' && needs.check.outputs.digest != '' }}
+    needs: [check, test-run]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.test-run.result == 'success' && needs.check.outputs.digest != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     permissions:
@@ -101,7 +132,7 @@ jobs:
           APC_TOKEN: ${{ secrets.APC_PUBLISHER_TOKEN }}
           APC_CONFIG: ${{ secrets.APC_PUBLISHER_CONFIG }}
           APC_DIGEST: ${{ needs.check.outputs.digest }}
-          APC_TEST_RESULT: ${{ needs.test.outputs.test_result }}
+          APC_TEST_RESULT: ${{ needs.test-run.outputs.test_result }}
           GH_TOKEN: ${{ github.token }}
           APC_SCHEDULE_ATTEMPT: ${{ github.event_name == 'schedule' && '1' || '0' }}
           APC_SCHEDULE_ENABLED: ${{ vars.APC_SCHEDULE_ENABLED || 'false' }}

@@ -76,12 +76,34 @@ export function mockHub({ summary = answer(), task = {}, submission = {}, messag
     if (pathname === '/api/v1/publisher/night/state' && method === 'GET') {
       if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
       if (hub.ledgerRaw !== null) return new Response(hub.ledgerRaw, { status: 200, headers: { 'content-type': 'application/json' } });
-      return new Response(`${JSON.stringify(hub.ledgerState)}\n`, { status: 200, headers: { 'content-type': 'application/json' } });
+      return new Response(`${JSON.stringify(hub.ledgerState)}\n`, {
+        status: 200, headers: { 'content-type': 'application/json', 'X-State-Version': String(hub.ledgerState._stateVersion ?? 0) }
+      });
     }
     if (pathname === '/api/v1/publisher/night/state' && method === 'PUT') {
       if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
       hub.ledgerState = JSON.parse(init.body);
-      return reply(204);
+      hub.ledgerState._stateVersion = (hub.ledgerState._stateVersion ?? 0) + 1;
+      hub.ledgerState._hubLedger = true;
+      return new Response(null, { status: 204, headers: { 'X-State-Version': String(hub.ledgerState._stateVersion) } });
+    }
+    if (pathname === '/api/v1/publisher/night/caps' && method === 'GET') {
+      if (!hub.ledgerState?.night) return reply(404, { error: { code: 'not_found' } });
+      return reply(200, {
+        schedule_active: true,
+        published: hub.ledgerState.published ?? 0,
+        attempts: hub.ledgerState.attempts ?? 0,
+        recoveries: hub.ledgerState.recoveries ?? 0,
+        manual_publish_allowed: false
+      });
+    }
+    if (pathname === '/api/v1/publisher/night/permit/reserve' && method === 'POST') {
+      if ((hub.ledgerState.published ?? 0) >= 3) return reply(409, { error: { code: 'state_unavailable' } });
+      hub.ledgerState.published = (hub.ledgerState.published ?? 0) + 1;
+      return reply(200, { permit_id: 'pat_mock', published: hub.ledgerState.published, state_version: 1 });
+    }
+    if (pathname.match(/^\/api\/v1\/publisher\/night\/permit\/(confirm|uncertain)$/) && method === 'POST') {
+      return reply(200, { permit_id: body?.permit_id ?? 'pat_mock', status: pathname.endsWith('confirm') ? 'confirmed' : 'uncertain' });
     }
     if (pathname === '/api/v1/publisher/test-grants' && method === 'POST') {
       if (authHeader !== `Bearer ${HUB_TOKEN}`) return reply(403, { error: { code: 'hub_denied' } });
@@ -109,8 +131,12 @@ export function mockHub({ summary = answer(), task = {}, submission = {}, messag
     }
     if (pathname === `/api/v1/threads/${config.room}/tasks`) return reply(200, { items: tasks?.map(t => ({ ...hub.task, ...t })) ?? [hub.task] });
     if (pathname === `/api/v1/threads/${config.room}/workroom`) {
-      if (searchParams.get('task_after') !== String(hub.task.seq - 1)) return reply(200, { tasks: [] });
-      return reply(200, { tasks: [{ ...hub.task, submissions: [{ ...hub.submission, id: 'sub_old', attempt: 0, review_status: 'changes_requested' }, hub.submission] }] });
+      const lead = { principal_id: 'agt_lead', delegated_policy: { remaining: 1 } };
+      if (searchParams.get('task_after') !== String(hub.task.seq - 1)) return reply(200, { tasks: [], lead });
+      return reply(200, {
+        tasks: [{ ...hub.task, submissions: [{ ...hub.submission, id: 'sub_old', attempt: 0, review_status: 'changes_requested' }, hub.submission] }],
+        lead
+      });
     }
     if (pathname.startsWith('/api/v1/messages/') && method === 'GET') return reply(200, { message: { ...hub.message, id: pathname.split('/').at(-1) } });
     if (pathname === '/api/v1/messages' && method === 'POST') {

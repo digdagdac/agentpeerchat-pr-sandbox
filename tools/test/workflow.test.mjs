@@ -8,7 +8,12 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const text = readFileSync(new URL('../../.github/workflows/apc-publish.yml', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const [top, jobs] = text.split('\njobs:\n');
-const job = Object.fromEntries(jobs.split(/^(?=  [a-z]+:$)/m).filter(part => /^  [a-z]+:/.test(part)).map(part => [/^  ([a-z]+):/.exec(part)[1], part.replace(/^  #.*\n/gm, '')]));
+const jobNames = [...jobs.matchAll(/^  ([\w-]+):\s*$/gm)].map(m => m[1]);
+const job = Object.fromEntries(jobNames.map((name, i) => {
+  const start = jobs.indexOf(`  ${name}:\n`);
+  const end = i + 1 < jobNames.length ? jobs.indexOf(`  ${jobNames[i + 1]}:\n`) : jobs.length;
+  return [name, jobs.slice(start + `  ${name}:\n`.length, end).replace(/^  #.*\n/gm, '')];
+}));
 const expressions = part => [...part.matchAll(/\$\{\{(.*?)\}\}/g)].map(match => match[1].trim());
 
 test('allows manual dispatch and a disabled night schedule', () => {
@@ -16,7 +21,7 @@ test('allows manual dispatch and a disabled night schedule', () => {
   assert.match(top, /schedule:\n    - cron: '7,27,47 13,14,15,16,17,18,19,20 \* \* \*'/);
   assert.doesNotMatch(text, /pull_request_target|inputs|workflow_run|repository_dispatch/);
   assert.match(top, /cancel-in-progress: false/);
-  assert.deepEqual(Object.keys(job), ['check', 'test', 'publish']);
+  assert.deepEqual(Object.keys(job), ['check', 'test-prep', 'test-run', 'publish']);
 });
 
 test('B2 contract: no actions/cache for night state', () => {
@@ -35,24 +40,32 @@ test('check holds the room key and cannot write', () => {
   assert.doesNotMatch(job.check, /id-token: write/);
 });
 
-test('test job uses OIDC only on prep and has no room secrets', () => {
-  assert.match(job.test, /id-token: write/);
-  assert.doesNotMatch(job.test, /APC_TOKEN|APC_CONFIG|environment:/);
-  assert.match(job.test, /APC_HUB_URL/);
-  assert.match(job.test, /node tools\/publish\.mjs test-prep/);
-  assert.match(job.test, /node tools\/publish\.mjs test-run/);
-  assert.doesNotMatch(job.test, /test-prep[\s\S]*APC_PAYLOAD/);
+test('test-prep job uses OIDC only and has no room secrets', () => {
+  assert.match(job['test-prep'], /id-token: write/);
+  assert.doesNotMatch(job['test-prep'], /APC_TOKEN|APC_CONFIG|environment:/);
+  assert.match(job['test-prep'], /APC_HUB_URL/);
+  assert.match(job['test-prep'], /node tools\/publish\.mjs test-prep/);
+  assert.match(job['test-prep'], /upload-artifact@v4/);
+  assert.doesNotMatch(job['test-prep'], /test-prep[\s\S]*APC_PAYLOAD/);
 });
 
-test('B1 contract: no APC_PAYLOAD in workflow', () => {
-  assert.doesNotMatch(text, /APC_PAYLOAD|outputs\.payload|upload-artifact/i);
+test('test-run job has no id-token and no room secrets', () => {
+  assert.doesNotMatch(job['test-run'], /id-token: write/);
+  assert.doesNotMatch(job['test-run'], /APC_TOKEN|APC_CONFIG|APC_HUB_URL/);
+  assert.match(job['test-run'], /download-artifact@v4/);
+  assert.match(job['test-run'], /node tools\/publish\.mjs test-run/);
+});
+
+test('B1 contract: no APC_PAYLOAD in workflow outputs or env logs', () => {
+  assert.doesNotMatch(text, /APC_PAYLOAD|outputs\.payload/);
 });
 
 test('publish takes a hash and a result, never the payload', () => {
-  assert.match(job.publish, /    permissions:\n      contents: write\n      pull-requests: write\n    environment:\n      name: apc-publisher\n/);
+  assert.match(job.publish, /permissions:\n      contents: write\n      pull-requests: write/);
+  assert.match(job.publish, /environment:\n      name: apc-publisher/);
   const pubExpr = expressions(job.publish);
   assert.ok(pubExpr.includes('needs.check.outputs.digest'));
-  assert.ok(pubExpr.includes('needs.test.outputs.test_result'));
+  assert.ok(pubExpr.includes('needs.test-run.outputs.test_result'));
   assert.ok(pubExpr.includes('github.token'));
 });
 
