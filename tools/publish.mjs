@@ -329,11 +329,15 @@ async function validate({ env, baseFiles, now: nowFn }, config, room, task, mess
 export { validate, assertTaskEligible, taskEligible };
 
 export async function check(ctx) {
-  return withRequest(ctx, async ({ files, digest }) => {
-    const payload = Buffer.from(JSON.stringify(files)).toString('base64');
+  return withRequest(ctx, async (request) => {
+    const payload = Buffer.from(JSON.stringify(request.files)).toString('base64');
     const config = settings(ctx.env);
-    const testRef = await mintTestGrant(ctx.fetch, config, { digest, payload, env: ctx.env, authHeader: authHeader(ctx.env) });
-    return { digest, testRef };
+    const testRef = await mintTestGrant(ctx.fetch, config, {
+      digest: request.digest, payload, env: ctx.env, authHeader: authHeader(ctx.env),
+      task_id: request.task_id, submission_id: request.id, base_sha: request.base,
+      bound_run_id: ctx.env.GITHUB_RUN_ID
+    });
+    return { digest: request.digest, testRef };
   });
 }
 

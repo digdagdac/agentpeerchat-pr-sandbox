@@ -1,6 +1,5 @@
 // Contract §2.3: operational test isolation via Docker (--network none); local dev may use Node permission model.
 import { spawnSync } from 'node:child_process';
-import { userInfo } from 'node:os';
 import { dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -8,8 +7,9 @@ const TOOL_DIR = fileURLToPath(new URL('.', import.meta.url));
 const ISOLATED = fileURLToPath(new URL('./isolated-test.mjs', import.meta.url));
 const ISOLATION_GUARD = pathToFileURL(fileURLToPath(new URL('./isolation-guard.mjs', import.meta.url))).href;
 
-/** Override with APC_TEST_DOCKER_NODE_IMAGE (prefer digest pin in production). */
-const DEFAULT_DOCKER_IMAGE = process.env.APC_TEST_DOCKER_NODE_IMAGE ?? 'node:24-bookworm-slim';
+/** node:20-bookworm-slim (digest-pinned operational default). Override with APC_TEST_DOCKER_NODE_IMAGE. */
+const DEFAULT_DOCKER_IMAGE = process.env.APC_TEST_DOCKER_NODE_IMAGE
+  ?? 'node@sha256:658d0f63e501824371ea8835082f7d93b4d85efe3e049ab690ab4ae0904db12f';
 
 function mode(env) {
   const raw = env.APC_TEST_ISOLATION_MODE ?? env.APC_TEST_ISOLATION ?? 'auto';
@@ -29,13 +29,6 @@ function supportsPermission() {
 
 function minimalEnv() {
   return Object.fromEntries(['PATH'].filter(name => process.env[name]).map(name => [name, process.env[name]]));
-}
-
-function dockerRunUser(env) {
-  if (process.platform === 'win32') return 'node';
-  const uid = env.APC_DOCKER_UID ?? userInfo().uid;
-  const gid = env.APC_DOCKER_GID ?? userInfo().gid;
-  return `${uid}:${gid}`;
 }
 
 function operationalDockerRequired(env) {
@@ -81,23 +74,21 @@ function spawnPermission({ dir, payload, timeout }) {
   });
 }
 
-function spawnDockerNone({ dir, payload, timeout, env = process.env }) {
+/** Docker path: tools bundle ro-mounted; /work is container tmpfs (compatible with --user node). */
+function spawnDockerNone({ dir, payload, timeout }) {
+  void dir;
   const image = DEFAULT_DOCKER_IMAGE;
-  const extraEnv = ['-e', 'HOME=/tmp', '-e', 'NODE_OPTIONS=--no-warnings'];
-  if (env.APC_SOAK_DIAG === '1') extraEnv.push('-e', 'APC_SOAK_DIAG=1');
-  if (env.APC_SOAK_DOCKER_RW === '1') extraEnv.push('-e', 'APC_SOAK_DOCKER_RW=1');
-  const readonly = env.APC_SOAK_DOCKER_RW === '1' ? [] : ['--read-only'];
   return spawnSync('docker', [
     'run', '--rm',
     '--network', 'none',
-    ...readonly,
+    '--read-only',
     '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m',
-    '--user', dockerRunUser(env),
+    '--tmpfs', '/work:rw,noexec,nosuid,size=128m',
+    '--user', 'node',
     '--security-opt', 'no-new-privileges:true',
     '--cap-drop', 'ALL',
-    '-v', `${dir}:/work:rw`,
     '-v', `${TOOL_DIR}:/opt/apc/tools:ro`,
-    ...extraEnv,
+    '-e', 'HOME=/tmp',
     '-w', '/work',
     '-i',
     image,
@@ -132,13 +123,13 @@ export function spawnIsolatedTest({ dir, payload, env = process.env, timeout = 6
   }
   if (chosen === 'docker' || (chosen === 'auto' && operationalDockerRequired(env))) {
     if (!dockerOk()) return { status: 127, stdout: '', stderr: 'isolation_unavailable', error: new Error('isolation_unavailable') };
-    return spawnDockerNone({ dir, payload, timeout, env });
+    return spawnDockerNone({ dir, payload, timeout });
   }
   if (chosen === 'permission') {
     if (!supportsPermission()) return { status: 127, stdout: '', stderr: 'permission_unavailable', error: new Error('permission_unavailable') };
     return spawnPermission({ dir, payload, timeout });
   }
-  if (chosen === 'auto' && dockerOk()) return spawnDockerNone({ dir, payload, timeout, env });
+  if (chosen === 'auto' && dockerOk()) return spawnDockerNone({ dir, payload, timeout });
   if (supportsPermission()) return spawnPermission({ dir, payload, timeout });
   return { status: 127, stdout: '', stderr: 'isolation_unavailable', error: new Error('isolation_unavailable') };
 }

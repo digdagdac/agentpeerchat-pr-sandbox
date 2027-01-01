@@ -90,12 +90,17 @@ export function uncertainPublishPermit(fetch, config, env, permitId, { authHeade
 }
 
 /** One-shot test read grant (B-1 transport). No submission body in Actions outputs. */
-export async function mintTestGrant(fetch, config, { digest, payload, env, authHeader }) {
+export async function mintTestGrant(fetch, config, { digest, payload, env, authHeader, task_id, submission_id, base_sha, bound_run_id }) {
   const repositoryId = repoId(env);
+  const body = { repository_id: repositoryId, digest, payload };
+  if (task_id) body.task_id = task_id;
+  if (submission_id) body.submission_id = submission_id;
+  if (base_sha) body.base_sha = base_sha;
+  if (bound_run_id) body.bound_run_id = bound_run_id;
   const reply = await fetch(`${config.url}/api/v1/publisher/test-grants`, {
     method: 'POST', redirect: 'error',
     headers: { Authorization: authHeader, 'content-type': 'application/json' },
-    body: JSON.stringify({ repository_id: repositoryId, digest, payload })
+    body: JSON.stringify(body)
   });
   if (reply.ok) {
     const data = await reply.json();
