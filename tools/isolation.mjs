@@ -9,7 +9,7 @@ const ISOLATION_GUARD = pathToFileURL(fileURLToPath(new URL('./isolation-guard.m
 
 /** node:20-bookworm-slim (digest-pinned operational default). Override with APC_TEST_DOCKER_NODE_IMAGE. */
 export const DEFAULT_DOCKER_IMAGE = process.env.APC_TEST_DOCKER_NODE_IMAGE
-  ?? 'node@sha256:658d0f63e501824371ea8835082f7d93b4d85efe3e049ab690ab4ae0904db12f';
+  ?? 'node:20-bookworm-slim@sha256:3d0f05455dea2c82e2f76e7e2543964c30f6b7d673fc1a83286736d44fe4c41c';
 
 function mode(env) {
   const raw = env.APC_TEST_ISOLATION_MODE ?? env.APC_TEST_ISOLATION ?? 'auto';
