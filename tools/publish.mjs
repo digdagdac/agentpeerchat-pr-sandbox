@@ -7,14 +7,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  confirmPublishPermit, hubLedgerOpen, ledgerActive, loadLedgerState, loadNightCaps,
+  confirmPublishPermit, ledgerActive, loadLedgerState, loadNightCaps,
   mintTestGrant, redeemTestGrant, redeemTestGrantOidc, reservePublishPermit, saveLedgerState, uncertainPublishPermit
 } from './ledger.mjs';
 import { githubOidcJwt } from './oidc.mjs';
 import { assertDockerBeforeHubRedeem, needIsolation, spawnIsolatedTest } from './isolation.mjs';
 import {
   NIGHT_PUBLISH_MAX, SCHEDULE_OK_EXIT, assertLead, emptyState, gateSchedule, gateSchedulePublish,
-  notePublished, noteSkipped, readWorkroom, scheduleAttempt, scheduleEnabled,
+  inNightWindow, notePublished, noteSkipped, readWorkroom, scheduleAttempt, scheduleEnabled,
   scheduledFailure, selectScheduled, taskRow, undoScheduledAttempt
 } from './night.mjs';
 
@@ -186,13 +186,15 @@ async function tryTask(ctx, config, room, task, message, action, { state, schedu
   try {
     need(message.id === task.source_message_id && message.thread_id === config.room && message.sender_id === config.owner && message.type === 'text' && message.reply_to == null, 'source_not_owner');
     const request = await validate(ctx, config, room, task, message);
-    if (permitPublish && state && (ledgerActive(ctx.env) || hubLedgerOpen(state))) {
+    if (permitPublish) {
+      need(request.digest === ctx.env.APC_DIGEST, 'content_changed');
+      need(ctx.env.APC_TEST_RESULT === 'success', 'tests_failed');
       const reserved = await reservePublishPermit(ctx.fetch, config, ctx.env, {
-        task_id: task.id, submission_id: task.active_submission_id, digest: request.digest, base_sha: request.base
+        task_id: task.id, submission_id: task.active_submission_id, digest: request.digest, base_sha: request.base, ...(!scheduled && { manual: true })
       }, { authHeader: authHeader(ctx.env) });
       permitId = reserved.permit_id;
-      if (Number.isInteger(reserved.published)) state.published = reserved.published;
-      if (Number.isInteger(reserved.state_version)) state._stateVersion = reserved.state_version;
+      if (state && Number.isInteger(reserved.published)) state.published = reserved.published;
+      if (state && Number.isInteger(reserved.state_version)) state._stateVersion = reserved.state_version;
     }
     const result = await action(request);
     if (permitId) await confirmPublishPermit(ctx.fetch, config, ctx.env, permitId, { authHeader: authHeader(ctx.env) });
@@ -206,6 +208,7 @@ async function tryTask(ctx, config, room, task, message, action, { state, schedu
     if (permitId) {
       try { await uncertainPublishPermit(ctx.fetch, config, ctx.env, permitId, { authHeader: authHeader(ctx.env) }); } catch { /* leave uncertain */ }
     }
+    if (error?.code === 'schedule_idle') throw error;   // The night ended before the permit: not a failure of this task.
     const code = error instanceof Stop ? error.code : 'internal_error';
     if (state && scheduled) scheduledFailure(state, task.id, code);
     if (error instanceof Stop && REASONS[error.code]) {
@@ -246,6 +249,7 @@ async function withRequest(ctx, action, { manualPublish = false } = {}) {
   let state = null;
   if (scheduled) {
     if (!scheduleEnabled(ctx.env)) stop('schedule_idle');
+    if (!inNightWindow(now)) stop('schedule_outside_window');
     state = await loadScheduledState(ctx, config);
   }
   if (scheduled) {
@@ -283,7 +287,10 @@ async function withRequest(ctx, action, { manualPublish = false } = {}) {
       const workroom = await readWorkroom(room, config, state.seq_floor, state.meter);
       need(assertLead(workroom, now), 'hub_unavailable');
       const pick = selectScheduled(state, ctx.env, now, workroom, config);
-      if (pick.mode === 'idle') stop(pick.code);
+      if (pick.mode === 'idle') {
+        if (pick.changed) await persistState(ctx, config, state);
+        stop(pick.code);
+      }
       const task = pick.task;
       const { message } = await room.read(`/messages/${task.source_message_id}`);
       state.meter.hub_reads += 1;
@@ -306,7 +313,7 @@ async function withRequest(ctx, action, { manualPublish = false } = {}) {
   if (!scheduled) await assertManualPublishAllowed(ctx, config, { publishing: manualPublish });
   for (const task of manualCandidates(items, config, now)) {
     const { message } = await room.read(`/messages/${task.source_message_id}`);
-    const result = await tryTask(ctx, config, room, task, message, action, { state: null, scheduled: false });
+    const result = await tryTask(ctx, config, room, task, message, action, { state: null, scheduled: false, permitPublish: manualPublish });
     if (result) return result;
   }
   return null;
@@ -407,11 +414,7 @@ export function runTests({ dir, payload, timeout = 30_000 }) { // payload is bas
 // ---- The publish job
 
 export async function publish(ctx) {
-  const result = await withRequest(ctx, async request => {
-    need(request.digest === ctx.env.APC_DIGEST, 'content_changed');
-    need(ctx.env.APC_TEST_RESULT === 'success', 'tests_failed');
-    return { link: `https://github.com/${REPO}/pull/${await draft(ctx, request)}` };
-  }, { manualPublish: true });
+  const result = await withRequest(ctx, async request => ({ link: `https://github.com/${REPO}/pull/${await draft(ctx, request)}` }), { manualPublish: true });
   need(result, 'nothing_to_publish');
   return 'published';
 }

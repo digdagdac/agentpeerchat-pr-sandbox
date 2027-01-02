@@ -61,7 +61,9 @@ branch, draft and message. A closed draft is not reopened. If `main` moved, post
 
 ## Scheduled runs (night, default off)
 
-The workflow lists a UTC cron for the KST window 22:07–05:47 every 20 minutes. Scheduled jobs stay idle until the repository variable `APC_SCHEDULE_ENABLED` is `true`. Manual `workflow_dispatch` keeps the original behaviour (newest approved request only, no state file).
+The workflow lists a UTC cron for the KST window 22:07–05:47 every 20 minutes. Scheduled jobs stay idle until the repository variable `APC_SCHEDULE_ENABLED` is `true`. Manual `workflow_dispatch` publishes the newest approved request only. It keeps no state, but it asks the hub for a permit before it writes to GitHub, so the hub must be updated before these tools.
+
+On the hub the owner opens one night at a time. The opened night ends by itself at 05:48 KST, and later scheduled runs stop with `schedule_idle` and exit 0 until the owner opens another night.
 
 Night limits per calendar night (KST): 24 attempts, at most 3 new publications, 6 read-only recoveries. Scheduled state lives in the hub publisher ledger (`tools/ledger.mjs`; see `night-publish-state-transport-contract.md`), not Actions cache or a repo file.
 

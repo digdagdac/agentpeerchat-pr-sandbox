@@ -200,9 +200,21 @@ export function selectScheduled(state, env, now, workroom, config) {
     return { mode: 'idle', code: 'schedule_deferred' };
   }
   state.deferred = false;
+  let changed = false;
+  if (state.selected) {
+    // The run that selected this task ended without a result. Try it once more, then let the next task through.
+    const id = state.selected.task_id, row = taskRow(state, id);
+    row.unfinished = (row.unfinished ?? 0) + 1;
+    changed = true;
+    if (row.unfinished >= 2 || !canRecover(state)) {
+      noteFailed(state, id, 'not_finished');
+      const again = gateSchedule(state, env, now);
+      if (again.mode !== 'schedule') return { ...again, changed };
+    } else state.recoveries += 1;
+  }
   const { chosen } = rankCandidates({ tasks: workroom.tasks, config, now, state, windowMs: 24 * 3600_000 });
-  if (!chosen) return { mode: 'idle', code: 'nothing_to_publish' };
-  if (!chosen.approved) return { mode: 'idle', code: 'nothing_to_publish' };
+  if (!chosen) return { mode: 'idle', code: 'nothing_to_publish', changed };
+  if (!chosen.approved) return { mode: 'idle', code: 'nothing_to_publish', changed };
   state.selected = { task_id: chosen.task.id, submission_id: chosen.task.active_submission_id, message_id: chosen.task.source_message_id };
   chosen.row.phase = chosen.row.phase === 'recover' ? 'recover' : 'pending';
   state.attempts += 1;
